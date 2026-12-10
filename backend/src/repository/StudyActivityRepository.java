@@ -1,69 +1,63 @@
 package repository;
 
 import model.StudyActivity;
-import util.SimpleJson;
+import util.DatabaseConnection;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.util.*;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
 
 public class StudyActivityRepository {
-    private final File file;
-    private final List<StudyActivity> activities = new ArrayList<>();
+
+    public StudyActivityRepository() {}
 
     public StudyActivityRepository(String dataDir) {
-        this.file = new File(dataDir, "study_activities.json");
-        load();
-    }
-
-    private synchronized void load() {
-        if (!file.exists()) return;
-        try {
-            String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-            List<Object> list = SimpleJson.parseArray(content);
-            for (Object obj : list) {
-                if (obj instanceof Map) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> map = (Map<String, Object>) obj;
-                    StudyActivity a = StudyActivity.fromMap(map);
-                    activities.add(a);
-                }
-            }
-        } catch (Exception e) {
-            System.err.println("Error loading study activities: " + e.getMessage());
-        }
-    }
-
-    public synchronized void save() {
-        try {
-            List<Map<String, Object>> list = new ArrayList<>();
-            for (StudyActivity a : activities) {
-                list.add(a.toMap());
-            }
-            if (file.getParentFile() != null && !file.getParentFile().exists()) {
-                file.getParentFile().mkdirs();
-            }
-            Files.writeString(file.toPath(), SimpleJson.stringify(list), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            System.err.println("Error saving study activities: " + e.getMessage());
-        }
+        // Preserved for constructor compatibility
     }
 
     public synchronized List<StudyActivity> findByUserId(String userId) {
         List<StudyActivity> result = new ArrayList<>();
-        for (StudyActivity a : activities) {
-            if (userId.equals(a.getUserId())) {
-                result.add(a);
+        String sql = "SELECT id, user_id, date, type, title, description, timestamp FROM study_activities WHERE user_id = ? ORDER BY timestamp DESC";
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    StudyActivity a = new StudyActivity();
+                    a.setId(rs.getString("id"));
+                    a.setUserId(rs.getString("user_id"));
+                    a.setDate(rs.getString("date"));
+                    a.setType(rs.getString("type"));
+                    a.setTitle(rs.getString("title"));
+                    a.setDescription(rs.getString("description"));
+                    a.setTimestamp(rs.getLong("timestamp"));
+                    result.add(a);
+                }
             }
+        } catch (SQLException e) {
+            System.err.println("Error reading study activities from MySQL: " + e.getMessage());
         }
-        result.sort((a, b) -> Long.compare(b.getTimestamp(), a.getTimestamp()));
         return result;
     }
 
     public synchronized void addActivity(StudyActivity activity) {
-        activities.add(activity);
-        save();
+        String sql = "INSERT INTO study_activities (id, user_id, date, type, title, description, timestamp) VALUES (?, ?, ?, ?, ?, ?, ?)";
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, activity.getId());
+            ps.setString(2, activity.getUserId());
+            ps.setString(3, activity.getDate());
+            ps.setString(4, activity.getType());
+            ps.setString(5, activity.getTitle());
+            ps.setString(6, activity.getDescription() != null ? activity.getDescription() : "");
+            ps.setLong(7, activity.getTimestamp());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("Error adding study activity to MySQL: " + e.getMessage());
+        }
+    }
+
+    public synchronized void save() {
+        // No-op in MySQL persistence
     }
 }

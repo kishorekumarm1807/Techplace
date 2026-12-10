@@ -2,6 +2,8 @@ import com.sun.net.httpserver.HttpServer;
 import controller.*;
 import repository.*;
 import service.*;
+import util.DatabaseConnection;
+import util.DataMigration;
 
 import java.io.File;
 import java.io.IOException;
@@ -9,11 +11,11 @@ import java.net.InetSocketAddress;
 import java.util.concurrent.Executors;
 
 public class Main {
-    private static final int PORT = 8080;
+    private static final int PORT = Integer.parseInt(System.getenv().getOrDefault("PORT", "8080"));
 
     public static void main(String[] args) {
         try {
-            // Ensure local data storage directory exists
+            // Find data directory for potential JSON migration to MySQL
             File dataDir = new File("data");
             if (!dataDir.exists() && new File("backend/data").exists()) {
                 dataDir = new File("backend/data");
@@ -21,9 +23,15 @@ public class Main {
                 dataDir.mkdirs();
             }
             String dataPath = dataDir.getAbsolutePath();
-            System.out.println("TechPlace Local Data Storage: " + dataPath);
 
-            // Initialize Repositories (pure local file-based storage)
+            // Initialize MySQL Database Schema & Tables
+            System.out.println("Initializing TechPlace MySQL Database...");
+            DatabaseConnection.initializeDatabase();
+
+            // Automatically migrate existing JSON data to MySQL if tables are empty
+            DataMigration.migrateJsonDataIfEmpty(dataPath);
+
+            // Initialize Repositories (pure JDBC over MySQL)
             UserRepository userRepository = new UserRepository(dataPath);
             DSARepository dsaRepository = new DSARepository(dataPath);
             ProgressRepository progressRepository = new ProgressRepository(dataPath);
@@ -34,28 +42,48 @@ public class Main {
             // Initialize Services (OOP business logic & scoring)
             AuthService authService = new AuthService(userRepository);
             StreakService streakService = new StreakService(studyActivityRepository);
-            DSAService dsaService = new DSAService(dsaRepository);
+            DSAScoringService dsaScoringService = new DSAScoringService();
+            DSACurriculumService dsaCurriculumService = new DSACurriculumService();
+            DSAService dsaService = new DSAService(dsaRepository, dsaScoringService, dsaCurriculumService);
             dsaService.setStreakService(streakService);
 
             CoreSubjectService coreSubjectService = new CoreSubjectService(progressRepository);
             coreSubjectService.setStreakService(streakService);
 
-            AptitudeService aptitudeService = new AptitudeService(progressRepository, aptitudeProblemRepository);
+            AptitudeScoringService aptitudeScoringService = new AptitudeScoringService();
+            AptitudeService aptitudeService = new AptitudeService(progressRepository, aptitudeProblemRepository, aptitudeScoringService);
             aptitudeService.setStreakService(streakService);
 
-            ScoreService scoreService = new ScoreService(dsaRepository, progressRepository, quizRepository, coreSubjectService, aptitudeService, aptitudeProblemRepository);
+            ScoreService scoreService = new ScoreService(dsaRepository, progressRepository, quizRepository, coreSubjectService, aptitudeService, aptitudeProblemRepository, dsaScoringService, aptitudeScoringService);
             scoreService.setStreakService(streakService);
 
-            QuizService quizService = new QuizService(quizRepository);
+            QuizService quizService = new QuizService(quizRepository, coreSubjectService, progressRepository);
             quizService.setStreakService(streakService);
+
+            RecommendationService recommendationService = new RecommendationService(
+                    dsaRepository,
+                    progressRepository,
+                    aptitudeProblemRepository,
+                    aptitudeService,
+                    coreSubjectService,
+                    quizRepository,
+                    dsaCurriculumService
+            );
 
             // Initialize Controllers (HTTP handlers)
             AuthController authController = new AuthController(authService);
             DSAController dsaController = new DSAController(authService, dsaService);
             CoreCSController coreCSController = new CoreCSController(authService, coreSubjectService, scoreService);
-            AptitudeController aptitudeController = new AptitudeController(authService, aptitudeService, scoreService);
+            AptitudeController aptitudeController = new AptitudeController(authService, aptitudeService, scoreService, quizService);
             QuizController quizController = new QuizController(authService, quizService);
-            DashboardController dashboardController = new DashboardController(authService, scoreService, dsaService, quizService, streakService);
+            DashboardController dashboardController = new DashboardController(
+                    authService,
+                    scoreService,
+                    dsaService,
+                    quizService,
+                    streakService,
+                    recommendationService
+            );
 
             // Create and start standard Java SE HttpServer
             HttpServer server = HttpServer.create(new InetSocketAddress(PORT), 0);
@@ -70,7 +98,7 @@ public class Main {
             // Health check endpoint
             server.createContext("/api/health", exchange -> {
                 exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "*");
-                byte[] response = "{\"status\":\"UP\",\"product\":\"TechPlace\"}".getBytes();
+                byte[] response = "{\"status\":\"UP\",\"product\":\"TechPlace\",\"database\":\"MySQL\"}".getBytes();
                 exchange.sendResponseHeaders(200, response.length);
                 exchange.getResponseBody().write(response);
                 exchange.close();
@@ -81,7 +109,7 @@ public class Main {
 
             System.out.println("==================================================");
             System.out.println("TechPlace Core Java Backend started on port " + PORT);
-            System.out.println("No external databases. Pure Core Java OOP & Local Storage.");
+            System.out.println("Persistence: MySQL (techplace database via JDBC)");
             System.out.println("==================================================");
 
         } catch (IOException e) {

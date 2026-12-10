@@ -34,30 +34,63 @@ public class QuizController extends BaseController implements HttpHandler {
         String method = exchange.getRequestMethod();
 
         try {
-            if ("GET".equalsIgnoreCase(method) && path.endsWith("/generate")) {
+            if ("GET".equalsIgnoreCase(method) && path.endsWith("/meta")) {
+                handleMeta(exchange, userId);
+            } else if ("GET".equalsIgnoreCase(method) && path.endsWith("/generate")) {
                 handleGenerate(exchange);
+            } else if ("POST".equalsIgnoreCase(method) && path.endsWith("/check")) {
+                handleCheckAnswer(exchange);
             } else if ("POST".equalsIgnoreCase(method) && path.endsWith("/submit")) {
                 handleSubmit(exchange, userId);
             } else if ("GET".equalsIgnoreCase(method) && path.endsWith("/history")) {
                 handleHistory(exchange, userId);
+            } else if ("GET".equalsIgnoreCase(method) && path.endsWith("/analytics")) {
+                handleAnalytics(exchange, userId);
             } else {
                 HttpUtil.sendError(exchange, 404, "Endpoint not found");
             }
+        } catch (IllegalArgumentException e) {
+            HttpUtil.sendError(exchange, 400, e.getMessage());
         } catch (Exception e) {
             HttpUtil.sendError(exchange, 500, "Error: " + e.getMessage());
         }
     }
 
+    private void handleMeta(HttpExchange exchange, String userId) throws IOException {
+        Map<String, Object> meta = quizService.getQuizMetadata(userId);
+        HttpUtil.sendJson(exchange, 200, meta);
+    }
+
     private void handleGenerate(HttpExchange exchange) throws IOException {
         Map<String, String> q = HttpUtil.parseQueryParams(exchange.getRequestURI().getQuery());
-        String topic = q.getOrDefault("topic", "core_cs");
+        String topic = q.getOrDefault("topic", q.getOrDefault("subject", "core_cs"));
+        String difficulty = q.getOrDefault("difficulty", q.getOrDefault("mode", "Mixed"));
+        Integer requestedCount = null;
+        if (q.containsKey("count") && !q.get("count").isBlank()) {
+            try {
+                int parsed = Integer.parseInt(q.get("count").trim());
+                if (parsed > 0) {
+                    requestedCount = parsed;
+                }
+            } catch (NumberFormatException ignored) {}
+        }
 
-        List<Map<String, Object>> questions = quizService.generateQuizSession(topic);
-        HttpUtil.sendJson(exchange, 200, Map.of(
-                "topic", topic,
-                "count", questions.size(),
-                "questions", questions
-        ));
+        Map<String, Object> session = quizService.generateQuizSessionDetails(topic, difficulty, requestedCount);
+        HttpUtil.sendJson(exchange, 200, session);
+    }
+
+    private void handleCheckAnswer(HttpExchange exchange) throws IOException {
+        String body = HttpUtil.readBody(exchange);
+        Map<String, Object> req = SimpleJson.parseObject(body);
+        String questionId = (String) req.get("questionId");
+        Object selObj = req.get("selectedIndex");
+        if (questionId == null || questionId.isBlank() || !(selObj instanceof Number)) {
+            HttpUtil.sendError(exchange, 400, "questionId and numeric selectedIndex required");
+            return;
+        }
+        int selectedIndex = ((Number) selObj).intValue();
+        Map<String, Object> res = quizService.checkSingleAnswer(questionId, selectedIndex);
+        HttpUtil.sendJson(exchange, 200, res);
     }
 
     @SuppressWarnings("unchecked")
@@ -67,8 +100,9 @@ public class QuizController extends BaseController implements HttpHandler {
         String topicId = (String) req.getOrDefault("topicId", "core_cs");
         String topicName = (String) req.getOrDefault("topicName", "Practice Quiz");
         String type = (String) req.getOrDefault("type", "core_cs");
+        String difficulty = (String) req.getOrDefault("difficulty", "ALL");
 
-        Map<String, Integer> answers = new HashMap<>();
+        Map<String, Integer> answers = new LinkedHashMap<>();
         if (req.get("answers") instanceof Map) {
             Map<?, ?> raw = (Map<?, ?>) req.get("answers");
             for (Map.Entry<?, ?> entry : raw.entrySet()) {
@@ -78,12 +112,21 @@ public class QuizController extends BaseController implements HttpHandler {
             }
         }
 
-        Map<String, Object> result = quizService.evaluateQuiz(userId, topicId, topicName, type, answers);
+        Map<String, Object> result = quizService.evaluateQuiz(userId, topicId, topicName, type, difficulty, answers);
         HttpUtil.sendJson(exchange, 200, result);
     }
 
     private void handleHistory(HttpExchange exchange, String userId) throws IOException {
         List<Map<String, Object>> history = quizService.getUserAttempts(userId);
-        HttpUtil.sendJson(exchange, 200, Map.of("history", history));
+        Map<String, Object> analytics = quizService.getUserQuizAnalytics(userId);
+        HttpUtil.sendJson(exchange, 200, Map.of(
+                "history", history,
+                "analytics", analytics
+        ));
+    }
+
+    private void handleAnalytics(HttpExchange exchange, String userId) throws IOException {
+        Map<String, Object> analytics = quizService.getUserQuizAnalytics(userId);
+        HttpUtil.sendJson(exchange, 200, analytics);
     }
 }

@@ -59,10 +59,12 @@ public class DSAController extends BaseController implements HttpHandler {
             list.add(p.toMap());
         }
         Map<String, Object> stats = dsaService.getDsaStats(userId);
+        List<Map<String, Object>> curriculum = dsaService.getCurriculumWithProgress(userId);
 
         Map<String, Object> response = new HashMap<>();
         response.put("problems", list);
         response.put("stats", stats);
+        response.put("curriculum", curriculum);
         HttpUtil.sendJson(exchange, 200, response);
     }
 
@@ -70,6 +72,7 @@ public class DSAController extends BaseController implements HttpHandler {
         String body = HttpUtil.readBody(exchange);
         Map<String, Object> req = SimpleJson.parseObject(body);
         String name = (String) req.get("name");
+        if (name == null) name = (String) req.get("title");
         String category = (String) req.get("category");
         String difficulty = (String) req.get("difficulty");
         String platform = (String) req.get("platform");
@@ -95,6 +98,7 @@ public class DSAController extends BaseController implements HttpHandler {
         }
 
         String name = (String) req.get("name");
+        if (name == null) name = (String) req.get("title");
         String category = (String) req.get("category");
         String difficulty = (String) req.get("difficulty");
         String platform = (String) req.get("platform");

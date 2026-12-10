@@ -6,6 +6,7 @@ import model.AptitudeProblem;
 import model.User;
 import service.AptitudeService;
 import service.AuthService;
+import service.QuizService;
 import service.ScoreService;
 import util.HttpUtil;
 import util.SimpleJson;
@@ -16,11 +17,17 @@ import java.util.*;
 public class AptitudeController extends BaseController implements HttpHandler {
     private final AptitudeService aptitudeService;
     private final ScoreService scoreService;
+    private final QuizService quizService;
 
-    public AptitudeController(AuthService authService, AptitudeService aptitudeService, ScoreService scoreService) {
+    public AptitudeController(AuthService authService, AptitudeService aptitudeService, ScoreService scoreService, QuizService quizService) {
         super(authService);
         this.aptitudeService = aptitudeService;
         this.scoreService = scoreService;
+        this.quizService = quizService;
+    }
+
+    public AptitudeController(AuthService authService, AptitudeService aptitudeService, ScoreService scoreService) {
+        this(authService, aptitudeService, scoreService, null);
     }
 
     @Override
@@ -39,7 +46,11 @@ public class AptitudeController extends BaseController implements HttpHandler {
 
         try {
             if ("GET".equalsIgnoreCase(method)) {
-                handleGet(exchange, userId);
+                if (path.endsWith("/questions")) {
+                    handleGetQuestions(exchange);
+                } else {
+                    handleGet(exchange, userId);
+                }
             } else if ("POST".equalsIgnoreCase(method)) {
                 if (path.endsWith("/update")) {
                     handleLegacyUpdate(exchange, userId);
@@ -71,14 +82,35 @@ public class AptitudeController extends BaseController implements HttpHandler {
         Map<String, Object> stats = aptitudeService.getAptitudeStats(userId);
         Map<String, Object> scores = scoreService.calculateUserScores(userId);
 
+        List<Map<String, Object>> practiceQuestions = quizService != null
+                ? quizService.getPracticeQuestions("aptitude", null)
+                : Collections.emptyList();
+
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("problems", probList);
         response.put("topics", topics);
         response.put("stats", stats);
+        response.put("practiceQuestions", practiceQuestions);
         response.put("aptitudeScore", scores.get("aptitudeScore"));
         response.put("aptitudeStats", scores.get("aptitudeStats"));
 
         HttpUtil.sendJson(exchange, 200, response);
+    }
+
+    private void handleGetQuestions(HttpExchange exchange) throws IOException {
+        Map<String, String> q = HttpUtil.parseQueryParams(exchange.getRequestURI().getQuery());
+        String topic = q.get("topic");
+        String category = q.getOrDefault("category", "aptitude");
+
+        List<Map<String, Object>> practiceQuestions = quizService != null
+                ? quizService.getPracticeQuestions(category, topic)
+                : Collections.emptyList();
+
+        HttpUtil.sendJson(exchange, 200, Map.of(
+                "category", category,
+                "count", practiceQuestions.size(),
+                "questions", practiceQuestions
+        ));
     }
 
     private void handlePostProblem(HttpExchange exchange, String userId) throws IOException {

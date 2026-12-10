@@ -1,4 +1,4 @@
-const API_BASE = 'https://techplace-7n0c.onrender.com/api';
+const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8080/api';
 
 function getHeaders() {
   const token = localStorage.getItem('techplace_token');
@@ -29,6 +29,14 @@ export function getLocalDateString() {
 
 export const api = {
   // Auth
+  async checkUsername(username) {
+    const q = new URLSearchParams({ username: (username || '').trim() });
+    const res = await fetch(`${API_BASE}/auth/check-username?${q.toString()}`, {
+      headers: { 'Content-Type': 'application/json' },
+    });
+    return handleResponse(res);
+  },
+
   async register(payload) {
     const res = await fetch(`${API_BASE}/auth/register`, {
       method: 'POST',
@@ -84,6 +92,15 @@ export const api = {
     return handleResponse(res);
   },
 
+  async updatePlacementGoal(targetRole) {
+    const res = await fetch(`${API_BASE}/auth/placement-goal`, {
+      method: 'PUT',
+      headers: getHeaders(),
+      body: JSON.stringify({ targetRole, confirmed: true }),
+    });
+    return handleResponse(res);
+  },
+
   // Dashboard
   async getDashboard() {
     const today = getLocalDateString();
@@ -101,6 +118,15 @@ export const api = {
         date: getLocalDateString(),
         ...payload,
       }),
+    });
+    return handleResponse(res);
+  },
+
+  async saveHardChoice(scope, item, choice) {
+    const res = await fetch(`${API_BASE}/dashboard/hard-choice`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ scope, item, choice }),
     });
     return handleResponse(res);
   },
@@ -207,10 +233,42 @@ export const api = {
     return handleResponse(res);
   },
 
-  // Quiz
-  async generateQuiz(topic) {
-    const res = await fetch(`${API_BASE}/quiz/generate?topic=${encodeURIComponent(topic || 'core_cs')}`, {
+  async getAptitudeQuestions(category = 'aptitude', topic = '') {
+    const query = new URLSearchParams();
+    if (category) query.append('category', category);
+    if (topic) query.append('topic', topic);
+    const res = await fetch(`${API_BASE}/aptitude/questions?${query.toString()}`, {
       headers: getHeaders(),
+    });
+    return handleResponse(res);
+  },
+
+  // Quiz
+  async getQuizMeta() {
+    const res = await fetch(`${API_BASE}/quiz/meta`, {
+      headers: getHeaders(),
+    });
+    return handleResponse(res);
+  },
+
+  async generateQuiz(topic, difficulty = 'Mixed', count = null) {
+    const query = new URLSearchParams();
+    query.append('topic', topic || 'core_cs');
+    if (difficulty) query.append('difficulty', difficulty);
+    if (count !== null && count !== undefined && Number(count) > 0) {
+      query.append('count', String(count));
+    }
+    const res = await fetch(`${API_BASE}/quiz/generate?${query.toString()}`, {
+      headers: getHeaders(),
+    });
+    return handleResponse(res);
+  },
+
+  async checkQuizAnswer(questionId, selectedIndex) {
+    const res = await fetch(`${API_BASE}/quiz/check`, {
+      method: 'POST',
+      headers: getHeaders(),
+      body: JSON.stringify({ questionId, selectedIndex }),
     });
     return handleResponse(res);
   },
@@ -226,6 +284,13 @@ export const api = {
 
   async getQuizHistory() {
     const res = await fetch(`${API_BASE}/quiz/history`, {
+      headers: getHeaders(),
+    });
+    return handleResponse(res);
+  },
+
+  async getQuizAnalytics() {
+    const res = await fetch(`${API_BASE}/quiz/analytics`, {
       headers: getHeaders(),
     });
     return handleResponse(res);

@@ -1,107 +1,136 @@
 package repository;
 
-import util.SimpleJson;
+import util.DatabaseConnection;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.sql.*;
 import java.util.*;
 
 public class ProgressRepository {
-    private final File file;
-    // userId -> Set of completed core CS topic IDs
-    private final Map<String, Set<String>> coreCsProgress = new LinkedHashMap<>();
-    // userId -> Map of aptitude topicId -> problems solved count
-    private final Map<String, Map<String, Integer>> aptitudeProgress = new LinkedHashMap<>();
+
+    public ProgressRepository() {}
 
     public ProgressRepository(String dataDir) {
-        this.file = new File(dataDir, "progress.json");
-        load();
+        // Constructor maintained for backward compatibility
     }
 
-    private synchronized void load() {
-        if (!file.exists()) return;
-        try {
-            String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-            Map<String, Object> root = SimpleJson.parseObject(content);
-
-            if (root.get("coreCs") instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> coreMap = (Map<String, Object>) root.get("coreCs");
-                for (Map.Entry<String, Object> entry : coreMap.entrySet()) {
-                    String uId = entry.getKey();
-                    Set<String> set = new HashSet<>();
-                    if (entry.getValue() instanceof List) {
-                        for (Object o : (List<?>) entry.getValue()) {
-                            if (o != null) set.add(o.toString());
-                        }
-                    }
-                    coreCsProgress.put(uId, set);
+    public Set<String> getCompletedCoreTopics(String userId) {
+        Set<String> set = new HashSet<>();
+        if (userId == null) return set;
+        String sql = "SELECT topic_id FROM core_cs_progress WHERE user_id = ?";
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    set.add(rs.getString("topic_id"));
                 }
             }
-
-            if (root.get("aptitude") instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> aptMap = (Map<String, Object>) root.get("aptitude");
-                for (Map.Entry<String, Object> entry : aptMap.entrySet()) {
-                    String uId = entry.getKey();
-                    Map<String, Integer> topicMap = new HashMap<>();
-                    if (entry.getValue() instanceof Map) {
-                        for (Map.Entry<?, ?> tEntry : ((Map<?, ?>) entry.getValue()).entrySet()) {
-                            if (tEntry.getValue() instanceof Number) {
-                                topicMap.put(tEntry.getKey().toString(), ((Number) tEntry.getValue()).intValue());
-                            }
-                        }
-                    }
-                    aptitudeProgress.put(uId, topicMap);
-                }
-            }
-        } catch (Exception e) {
-            System.err.println("Error loading progress: " + e.getMessage());
+        } catch (SQLException e) {
+            System.err.println("ProgressRepository.getCompletedCoreTopics error: " + e.getMessage());
         }
+        return set;
     }
 
-    public synchronized void save() {
-        try {
-            Map<String, Object> root = new LinkedHashMap<>();
-            Map<String, Object> coreMap = new LinkedHashMap<>();
-            for (Map.Entry<String, Set<String>> entry : coreCsProgress.entrySet()) {
-                coreMap.put(entry.getKey(), new ArrayList<>(entry.getValue()));
-            }
-            root.put("coreCs", coreMap);
-            root.put("aptitude", aptitudeProgress);
-
-            if (file.getParentFile() != null && !file.getParentFile().exists()) {
-                file.getParentFile().mkdirs();
-            }
-            Files.writeString(file.toPath(), SimpleJson.stringify(root), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            System.err.println("Error saving progress: " + e.getMessage());
-        }
-    }
-
-    public synchronized Set<String> getCompletedCoreTopics(String userId) {
-        return new HashSet<>(coreCsProgress.getOrDefault(userId, Collections.emptySet()));
-    }
-
-    public synchronized void toggleCoreTopic(String userId, String topicId, boolean completed) {
-        Set<String> set = coreCsProgress.computeIfAbsent(userId, k -> new HashSet<>());
+    public void toggleCoreTopic(String userId, String topicId, boolean completed) {
+        if (userId == null || topicId == null) return;
         if (completed) {
-            set.add(topicId);
+            String sql = "INSERT IGNORE INTO core_cs_progress (user_id, topic_id) VALUES (?, ?)";
+            try (Connection conn = DatabaseConnection.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, userId);
+                ps.setString(2, topicId);
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                System.err.println("ProgressRepository.toggleCoreTopic (insert) error: " + e.getMessage());
+            }
         } else {
-            set.remove(topicId);
+            String sql = "DELETE FROM core_cs_progress WHERE user_id = ? AND topic_id = ?";
+            try (Connection conn = DatabaseConnection.getConnection();
+                 PreparedStatement ps = conn.prepareStatement(sql)) {
+                ps.setString(1, userId);
+                ps.setString(2, topicId);
+                ps.executeUpdate();
+            } catch (SQLException e) {
+                System.err.println("ProgressRepository.toggleCoreTopic (delete) error: " + e.getMessage());
+            }
         }
-        save();
     }
 
-    public synchronized Map<String, Integer> getAptitudeProgress(String userId) {
-        return new HashMap<>(aptitudeProgress.getOrDefault(userId, Collections.emptyMap()));
+    public Map<String, Integer> getAptitudeProgress(String userId) {
+        Map<String, Integer> map = new HashMap<>();
+        if (userId == null) return map;
+        String sql = "SELECT topic_id, problems_solved FROM aptitude_progress WHERE user_id = ?";
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    map.put(rs.getString("topic_id"), rs.getInt("problems_solved"));
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("ProgressRepository.getAptitudeProgress error: " + e.getMessage());
+        }
+        return map;
     }
 
-    public synchronized void setAptitudeProblemsSolved(String userId, String topicId, int count) {
-        Map<String, Integer> map = aptitudeProgress.computeIfAbsent(userId, k -> new HashMap<>());
-        map.put(topicId, Math.max(0, count));
-        save();
+    public void setAptitudeProblemsSolved(String userId, String topicId, int count) {
+        if (userId == null || topicId == null) return;
+        int safeCount = Math.max(0, count);
+        String sql = """
+            INSERT INTO aptitude_progress (user_id, topic_id, problems_solved)
+            VALUES (?, ?, ?)
+            ON DUPLICATE KEY UPDATE problems_solved = VALUES(problems_solved)
+        """;
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setString(2, topicId);
+            ps.setInt(3, safeCount);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("ProgressRepository.setAptitudeProblemsSolved error: " + e.getMessage());
+        }
+    }
+
+    public Map<String, String> getRecommendationPreferences(String userId, String scope) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (userId == null || scope == null) return map;
+        String sql = "SELECT item_key, choice FROM recommendation_preferences WHERE user_id = ? AND scope = ?";
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setString(2, scope.trim().toLowerCase());
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    map.put(rs.getString("item_key"), rs.getString("choice"));
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("ProgressRepository.getRecommendationPreferences error: " + e.getMessage());
+        }
+        return map;
+    }
+
+    public void saveRecommendationPreference(String userId, String scope, String itemKey, String choice) {
+        if (userId == null || scope == null || itemKey == null || choice == null) return;
+        String sql = """
+            INSERT INTO recommendation_preferences (user_id, scope, item_key, choice, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                choice = VALUES(choice),
+                updated_at = VALUES(updated_at)
+        """;
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            ps.setString(2, scope.trim().toLowerCase());
+            ps.setString(3, itemKey.trim());
+            ps.setString(4, choice.trim().toLowerCase());
+            ps.setLong(5, System.currentTimeMillis());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("ProgressRepository.saveRecommendationPreference error: " + e.getMessage());
+        }
     }
 }

@@ -16,17 +16,20 @@ public class DashboardController extends BaseController implements HttpHandler {
     private final DSAService dsaService;
     private final QuizService quizService;
     private final StreakService streakService;
+    private final RecommendationService recommendationService;
 
     public DashboardController(AuthService authService,
                                ScoreService scoreService,
                                DSAService dsaService,
                                QuizService quizService,
-                               StreakService streakService) {
+                               StreakService streakService,
+                               RecommendationService recommendationService) {
         super(authService);
         this.scoreService = scoreService;
         this.dsaService = dsaService;
         this.quizService = quizService;
         this.streakService = streakService;
+        this.recommendationService = recommendationService;
     }
 
     @Override
@@ -68,18 +71,43 @@ public class DashboardController extends BaseController implements HttpHandler {
                         ? streakService.getStreakInfo(userId, clientToday)
                         : Collections.emptyMap();
 
+                List<Map<String, Object>> recommendations = recommendationService != null
+                        ? recommendationService.generateRecommendations(userId)
+                        : Collections.emptyList();
+
                 Map<String, Object> response = new LinkedHashMap<>();
                 response.put("user", user.toMap(false));
                 response.put("scores", scores);
                 response.put("streak", streak);
                 response.put("recentDsa", recentDsa);
                 response.put("recentQuizzes", recentQuizzes);
+                response.put("recommendations", recommendations);
 
                 HttpUtil.sendJson(exchange, 200, response);
             } else if ("POST".equalsIgnoreCase(method)) {
-                // Record quick study session
+                String path = exchange.getRequestURI().getPath();
                 String body = HttpUtil.readBody(exchange);
                 Map<String, Object> req = SimpleJson.parseObject(body);
+
+                if (path != null && path.endsWith("/hard-choice")) {
+                    String scope = req.get("scope") != null ? req.get("scope").toString() : "";
+                    String item = req.get("item") != null ? req.get("item").toString() : "";
+                    String choice = req.get("choice") != null ? req.get("choice").toString() : "";
+                    if (recommendationService == null) {
+                        HttpUtil.sendError(exchange, 500, "Recommendation service unavailable");
+                        return;
+                    }
+                    try {
+                        recommendationService.saveHardPracticeChoice(userId, scope, item, choice);
+                        List<Map<String, Object>> recommendations = recommendationService.generateRecommendations(userId);
+                        HttpUtil.sendJson(exchange, 200, Map.of("success", true, "recommendations", recommendations));
+                    } catch (IllegalArgumentException ex) {
+                        HttpUtil.sendError(exchange, 400, ex.getMessage());
+                    }
+                    return;
+                }
+
+                // Record quick study session
                 String title = (String) req.getOrDefault("title", "Study Session");
                 String description = (String) req.getOrDefault("description", "Dedicated preparation session");
                 String date = (String) req.get("date");

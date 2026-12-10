@@ -1,83 +1,124 @@
 package repository;
 
 import model.AptitudeProblem;
-import util.SimpleJson;
+import util.DatabaseConnection;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.sql.*;
 import java.util.*;
 
 public class AptitudeProblemRepository {
-    private final File file;
-    private final Map<String, AptitudeProblem> problemMap = new LinkedHashMap<>();
+
+    public AptitudeProblemRepository() {}
 
     public AptitudeProblemRepository(String dataDir) {
-        this.file = new File(dataDir, "aptitude_problems.json");
-        load();
+        // Constructor maintained for backward compatibility
     }
 
-    private synchronized void load() {
-        if (!file.exists()) return;
-        try {
-            String content = Files.readString(file.toPath(), StandardCharsets.UTF_8);
-            List<Object> list = SimpleJson.parseArray(content);
-            for (Object obj : list) {
-                if (obj instanceof Map) {
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> map = (Map<String, Object>) obj;
-                    AptitudeProblem p = AptitudeProblem.fromMap(map);
-                    problemMap.put(p.getId(), p);
+    public List<AptitudeProblem> findByUserId(String userId) {
+        List<AptitudeProblem> result = new ArrayList<>();
+        if (userId == null) return result;
+        String sql = """
+            SELECT id, user_id, title, topic, difficulty, platform, notes, date_practiced, status, created_at
+            FROM aptitude_problems
+            WHERE user_id = ?
+            ORDER BY created_at DESC
+        """;
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, userId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    result.add(mapResultSetToProblem(rs));
                 }
             }
-        } catch (Exception e) {
-            System.err.println("Error loading Aptitude problems: " + e.getMessage());
+        } catch (SQLException e) {
+            System.err.println("AptitudeProblemRepository.findByUserId error: " + e.getMessage());
         }
-    }
-
-    public synchronized void save() {
-        try {
-            List<Map<String, Object>> list = new ArrayList<>();
-            for (AptitudeProblem p : problemMap.values()) {
-                list.add(p.toMap());
-            }
-            if (file.getParentFile() != null && !file.getParentFile().exists()) {
-                file.getParentFile().mkdirs();
-            }
-            Files.writeString(file.toPath(), SimpleJson.stringify(list), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            System.err.println("Error saving Aptitude problems: " + e.getMessage());
-        }
-    }
-
-    public synchronized List<AptitudeProblem> findByUserId(String userId) {
-        List<AptitudeProblem> result = new ArrayList<>();
-        for (AptitudeProblem p : problemMap.values()) {
-            if (userId.equals(p.getUserId())) {
-                result.add(p);
-            }
-        }
-        result.sort((a, b) -> Long.compare(b.getCreatedAt(), a.getCreatedAt()));
         return result;
     }
 
-    public synchronized Optional<AptitudeProblem> findById(String id) {
-        return Optional.ofNullable(problemMap.get(id));
-    }
-
-    public synchronized void saveProblem(AptitudeProblem problem) {
-        problemMap.put(problem.getId(), problem);
-        save();
-    }
-
-    public synchronized boolean deleteProblem(String id, String userId) {
-        AptitudeProblem p = problemMap.get(id);
-        if (p != null && p.getUserId().equals(userId)) {
-            problemMap.remove(id);
-            save();
-            return true;
+    public Optional<AptitudeProblem> findById(String id) {
+        if (id == null) return Optional.empty();
+        String sql = """
+            SELECT id, user_id, title, topic, difficulty, platform, notes, date_practiced, status, created_at
+            FROM aptitude_problems
+            WHERE id = ?
+        """;
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            try (ResultSet rs = ps.executeQuery()) {
+                if (rs.next()) {
+                    return Optional.of(mapResultSetToProblem(rs));
+                }
+            }
+        } catch (SQLException e) {
+            System.err.println("AptitudeProblemRepository.findById error: " + e.getMessage());
         }
-        return false;
+        return Optional.empty();
+    }
+
+    public void saveProblem(AptitudeProblem problem) {
+        if (problem == null || problem.getId() == null) return;
+        String sql = """
+            INSERT INTO aptitude_problems (id, user_id, title, topic, difficulty, platform, notes, date_practiced, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON DUPLICATE KEY UPDATE
+                title = VALUES(title),
+                topic = VALUES(topic),
+                difficulty = VALUES(difficulty),
+                platform = VALUES(platform),
+                notes = VALUES(notes),
+                date_practiced = VALUES(date_practiced),
+                status = VALUES(status),
+                created_at = VALUES(created_at)
+        """;
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, problem.getId());
+            ps.setString(2, problem.getUserId());
+            ps.setString(3, problem.getTitle());
+            ps.setString(4, problem.getTopic());
+            ps.setString(5, problem.getDifficulty() != null ? problem.getDifficulty() : "Medium");
+            ps.setString(6, problem.getPlatform() != null ? problem.getPlatform() : "IndiaBIX");
+            ps.setString(7, problem.getNotes() != null ? problem.getNotes() : "");
+            ps.setString(8, problem.getDatePracticed() != null ? problem.getDatePracticed() : "");
+            ps.setString(9, problem.getStatus() != null ? problem.getStatus() : "Completed");
+            ps.setLong(10, problem.getCreatedAt() > 0 ? problem.getCreatedAt() : System.currentTimeMillis());
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.err.println("AptitudeProblemRepository.saveProblem error: " + e.getMessage());
+            throw new RuntimeException("Failed to save aptitude problem: " + e.getMessage(), e);
+        }
+    }
+
+    public boolean deleteProblem(String id, String userId) {
+        if (id == null || userId == null) return false;
+        String sql = "DELETE FROM aptitude_problems WHERE id = ? AND user_id = ?";
+        try (Connection conn = DatabaseConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, id);
+            ps.setString(2, userId);
+            int rows = ps.executeUpdate();
+            return rows > 0;
+        } catch (SQLException e) {
+            System.err.println("AptitudeProblemRepository.deleteProblem error: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private AptitudeProblem mapResultSetToProblem(ResultSet rs) throws SQLException {
+        AptitudeProblem p = new AptitudeProblem();
+        p.setId(rs.getString("id"));
+        p.setUserId(rs.getString("user_id"));
+        p.setTitle(rs.getString("title"));
+        p.setTopic(rs.getString("topic"));
+        p.setDifficulty(rs.getString("difficulty"));
+        p.setPlatform(rs.getString("platform"));
+        p.setNotes(rs.getString("notes"));
+        p.setDatePracticed(rs.getString("date_practiced"));
+        p.setStatus(rs.getString("status"));
+        p.setCreatedAt(rs.getLong("created_at"));
+        return p;
     }
 }

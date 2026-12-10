@@ -31,10 +31,14 @@ public class AuthController extends BaseController implements HttpHandler {
                 handleLogin(exchange);
             } else if ("POST".equalsIgnoreCase(method) && path.endsWith("/logout")) {
                 handleLogout(exchange);
+            } else if ("GET".equalsIgnoreCase(method) && path.endsWith("/check-username")) {
+                handleCheckUsername(exchange);
             } else if ("GET".equalsIgnoreCase(method) && path.endsWith("/me")) {
                 handleMe(exchange);
             } else if ("PUT".equalsIgnoreCase(method) && path.endsWith("/profile")) {
                 handleUpdateProfile(exchange);
+            } else if ("PUT".equalsIgnoreCase(method) && path.endsWith("/placement-goal")) {
+                handleUpdatePlacementGoal(exchange);
             } else {
                 HttpUtil.sendError(exchange, 404, "Endpoint not found");
             }
@@ -46,19 +50,27 @@ public class AuthController extends BaseController implements HttpHandler {
     private void handleRegister(HttpExchange exchange) throws IOException {
         String body = HttpUtil.readBody(exchange);
         Map<String, Object> req = SimpleJson.parseObject(body);
-        String username = (String) req.get("username");
-        String password = (String) req.get("password");
-        String name = (String) req.get("name");
-        String college = (String) req.get("college");
-        String targetRole = (String) req.get("targetRole");
-        String graduationYear = (String) req.get("graduationYear");
+        String username = asStr(req.get("username"));
+        String password = req.get("password") != null ? req.get("password").toString() : "";
+        String name = asStr(req.get("name"));
+        String college = asStr(req.get("college"));
+        String course = asStr(req.get("course"));
+        String department = asStr(req.get("department"));
+        String studyYear = asStr(req.get("studyYear"));
+        String graduationYear = asStr(req.get("graduationYear"));
 
-        Map<String, Object> res = authService.register(username, password, name, college, targetRole, graduationYear);
+        Map<String, Object> res = authService.register(
+                username, password, name, college, course, department, studyYear, graduationYear
+        );
         if (res.containsKey("error")) {
             HttpUtil.sendJson(exchange, 400, res);
         } else {
             HttpUtil.sendJson(exchange, 201, res);
         }
+    }
+
+    private String asStr(Object val) {
+        return val != null ? val.toString().trim() : "";
     }
 
     private void handleLogin(HttpExchange exchange) throws IOException {
@@ -84,6 +96,13 @@ public class AuthController extends BaseController implements HttpHandler {
         HttpUtil.sendJson(exchange, 200, res);
     }
 
+    private void handleCheckUsername(HttpExchange exchange) throws IOException {
+        Map<String, String> q = HttpUtil.parseQueryParams(exchange.getRequestURI().getQuery());
+        String username = asStr(q.get("username"));
+        Map<String, Object> res = authService.checkUsernameAvailability(username);
+        HttpUtil.sendJson(exchange, 200, res);
+    }
+
     private void handleMe(HttpExchange exchange) throws IOException {
         Optional<User> userOpt = authenticate(exchange);
         if (userOpt.isEmpty()) {
@@ -101,12 +120,31 @@ public class AuthController extends BaseController implements HttpHandler {
         }
         String body = HttpUtil.readBody(exchange);
         Map<String, Object> req = SimpleJson.parseObject(body);
-        String name = (String) req.get("name");
-        String college = (String) req.get("college");
-        String targetRole = (String) req.get("targetRole");
-        String graduationYear = (String) req.get("graduationYear");
 
-        Map<String, Object> res = authService.updateProfile(userOpt.get().getId(), name, college, targetRole, graduationYear);
-        HttpUtil.sendJson(exchange, 200, res);
+        Map<String, Object> res = authService.updateProfile(userOpt.get().getId(), req);
+        if (res.containsKey("error")) {
+            HttpUtil.sendJson(exchange, 400, res);
+        } else {
+            HttpUtil.sendJson(exchange, 200, res);
+        }
+    }
+
+    private void handleUpdatePlacementGoal(HttpExchange exchange) throws IOException {
+        Optional<User> userOpt = authenticate(exchange);
+        if (userOpt.isEmpty()) {
+            HttpUtil.sendError(exchange, 401, "Unauthorized");
+            return;
+        }
+        String body = HttpUtil.readBody(exchange);
+        Map<String, Object> req = SimpleJson.parseObject(body);
+        String targetRole = req.get("targetRole") != null ? req.get("targetRole").toString() : "";
+        boolean confirmed = Boolean.TRUE.equals(req.get("confirmed"));
+
+        Map<String, Object> res = authService.updatePlacementGoal(userOpt.get().getId(), targetRole, confirmed);
+        if (res.containsKey("error")) {
+            HttpUtil.sendJson(exchange, 400, res);
+        } else {
+            HttpUtil.sendJson(exchange, 200, res);
+        }
     }
 }

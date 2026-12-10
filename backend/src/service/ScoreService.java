@@ -17,6 +17,8 @@ public class ScoreService {
     private final CoreSubjectService coreSubjectService;
     private final AptitudeService aptitudeService;
     private final AptitudeProblemRepository aptitudeProblemRepository;
+    private final DSAScoringService dsaScoringService;
+    private final AptitudeScoringService aptitudeScoringService;
     private StreakService streakService;
 
     public ScoreService(DSARepository dsaRepository,
@@ -25,16 +27,47 @@ public class ScoreService {
                         CoreSubjectService coreSubjectService,
                         AptitudeService aptitudeService,
                         AptitudeProblemRepository aptitudeProblemRepository) {
+        this(dsaRepository, progressRepository, quizRepository, coreSubjectService, aptitudeService, aptitudeProblemRepository, new DSAScoringService(), new AptitudeScoringService());
+    }
+
+    public ScoreService(DSARepository dsaRepository,
+                        ProgressRepository progressRepository,
+                        QuizRepository quizRepository,
+                        CoreSubjectService coreSubjectService,
+                        AptitudeService aptitudeService,
+                        AptitudeProblemRepository aptitudeProblemRepository,
+                        DSAScoringService dsaScoringService) {
+        this(dsaRepository, progressRepository, quizRepository, coreSubjectService, aptitudeService, aptitudeProblemRepository, dsaScoringService, new AptitudeScoringService());
+    }
+
+    public ScoreService(DSARepository dsaRepository,
+                        ProgressRepository progressRepository,
+                        QuizRepository quizRepository,
+                        CoreSubjectService coreSubjectService,
+                        AptitudeService aptitudeService,
+                        AptitudeProblemRepository aptitudeProblemRepository,
+                        DSAScoringService dsaScoringService,
+                        AptitudeScoringService aptitudeScoringService) {
         this.dsaRepository = dsaRepository;
         this.progressRepository = progressRepository;
         this.quizRepository = quizRepository;
         this.coreSubjectService = coreSubjectService;
         this.aptitudeService = aptitudeService;
         this.aptitudeProblemRepository = aptitudeProblemRepository;
+        this.dsaScoringService = dsaScoringService != null ? dsaScoringService : new DSAScoringService();
+        this.aptitudeScoringService = aptitudeScoringService != null ? aptitudeScoringService : new AptitudeScoringService();
     }
 
     public void setStreakService(StreakService streakService) {
         this.streakService = streakService;
+    }
+
+    public DSAScoringService getDsaScoringService() {
+        return dsaScoringService;
+    }
+
+    public AptitudeScoringService getAptitudeScoringService() {
+        return aptitudeScoringService;
     }
 
     public Map<String, Object> calculateUserScores(String userId) {
@@ -42,168 +75,118 @@ public class ScoreService {
     }
 
     public Map<String, Object> calculateUserScores(String userId, String clientToday) {
-        // 1. DSA Score Calculation
+        // 1. Balanced DSA Readiness Calculation (3 dimensions: Topic Coverage, Difficulty Balance, Problem Volume)
         List<DSAProblem> dsaProblems = dsaRepository.findByUserId(userId);
-        double dsaVolumePoints = 0;
-        Set<String> dsaCategories = new HashSet<>();
-        int easyCount = 0, medCount = 0, hardCount = 0;
-        int completedDsaCount = 0;
+        Map<String, Object> dsaScoringResult = dsaScoringService.calculateScore(dsaProblems);
+        int dsaScore = (Integer) dsaScoringResult.get("finalDsaScore");
 
-        for (DSAProblem p : dsaProblems) {
-            String diff = p.getDifficulty();
-            if ("Easy".equalsIgnoreCase(diff)) {
-                dsaVolumePoints += 1.5;
-                easyCount++;
-            } else if ("Medium".equalsIgnoreCase(diff)) {
-                dsaVolumePoints += 3.5;
-                medCount++;
-            } else if ("Hard".equalsIgnoreCase(diff)) {
-                dsaVolumePoints += 6.0;
-                hardCount++;
-            } else {
-                dsaVolumePoints += 1.5;
-            }
-            if (p.getCategory() != null && !p.getCategory().isBlank()) {
-                dsaCategories.add(p.getCategory());
-            }
-            if ("Completed".equalsIgnoreCase(p.getStatus())) {
-                completedDsaCount++;
-            }
-        }
+        // 2. Quiz Performance & Analytics (contributes directly to Core CS & Aptitude readiness)
+        List<QuizAttempt> attempts = quizRepository.getAttemptsByUser(userId);
+        Map<String, Object> quizStats = QuizService.computeQuizAnalytics(attempts, coreSubjectService);
 
-        // Volume component (up to 70 pts), target ~40 weighted points
-        double dsaVolumeScore = Math.min(70.0, (dsaVolumePoints / 40.0) * 70.0);
-        // Category variety component (up to 30 pts), target 8 categories
-        double dsaVarietyScore = Math.min(30.0, ((double) dsaCategories.size() / 8.0) * 30.0);
-        int dsaScore = (int) Math.round(Math.min(100.0, dsaVolumeScore + dsaVarietyScore));
+        int coreCsQuizAttempts = ((Number) quizStats.getOrDefault("coreCsAttempts", 0)).intValue();
+        int coreCsQuizTotal = ((Number) quizStats.getOrDefault("coreCsQuestionsAttempted", 0)).intValue();
+        int avgCoreCsQuizPercent = ((Number) quizStats.getOrDefault("coreCsAverageScore", 0)).intValue();
 
-        // 2. Core CS Score Calculation
+        int aptQuizAttempts = ((Number) quizStats.getOrDefault("aptitudeAttempts", 0)).intValue();
+        int aptQuizTotal = ((Number) quizStats.getOrDefault("aptitudeQuestionsAttempted", 0)).intValue();
+        int avgAptQuizPercent = ((Number) quizStats.getOrDefault("aptitudeAverageScore", 0)).intValue();
+
+        // 3. Core CS Readiness Score:
+        // Combines curriculum topic completion (70%) + verified Core CS quiz performance (30%)
         int totalCoreTopics = coreSubjectService.getTotalTopicCount();
         int completedCoreTopics = progressRepository.getCompletedCoreTopics(userId).size();
-        int coreCsScore = totalCoreTopics > 0
-                ? (int) Math.round(Math.min(100.0, ((double) completedCoreTopics / totalCoreTopics) * 100.0))
-                : 0;
+        double topicCoveragePercent = totalCoreTopics > 0
+                ? Math.min(100.0, ((double) completedCoreTopics / totalCoreTopics) * 100.0)
+                : 0.0;
+        double coreQuizVolumeFactor = Math.min(1.0, (double) coreCsQuizTotal / 10.0);
+        double coreQuizEffective = avgCoreCsQuizPercent * coreQuizVolumeFactor;
+        int coreCsScore = (int) Math.round(Math.min(100.0, (topicCoveragePercent * 0.70) + (coreQuizEffective * 0.30)));
 
-        // 3. Aptitude Score Calculation (Combine individual problem entries + legacy topic counts)
+        // 4. Balanced 3-Track Aptitude Readiness Calculation (Quantitative 40%, Logical 35%, Verbal 25%) + Quiz Mastery blend
         List<AptitudeProblem> aptProblems = aptitudeProblemRepository != null
                 ? aptitudeProblemRepository.findByUserId(userId)
                 : Collections.emptyList();
-
         Map<String, Integer> aptMap = progressRepository.getAptitudeProgress(userId);
-        int totalAptProblems = 0;
-        Set<String> activeTopics = new HashSet<>();
 
-        // Individual aptitude problems
-        int aptCompletedCount = 0;
-        int aptEasy = 0, aptMed = 0, aptHard = 0;
-        for (AptitudeProblem p : aptProblems) {
-            if ("Completed".equalsIgnoreCase(p.getStatus())) {
-                totalAptProblems++;
-                aptCompletedCount++;
-                if (p.getTopic() != null) activeTopics.add(p.getTopic());
-            }
-            if ("Easy".equalsIgnoreCase(p.getDifficulty())) aptEasy++;
-            else if ("Medium".equalsIgnoreCase(p.getDifficulty())) aptMed++;
-            else if ("Hard".equalsIgnoreCase(p.getDifficulty())) aptHard++;
-        }
+        Map<String, Object> aptScoringResult = aptitudeScoringService.calculateScore(aptProblems, aptMap);
+        int rawAptitudeScore = (Integer) aptScoringResult.get("finalAptitudeScore");
+        int quantScore = (Integer) aptScoringResult.get("quantScore");
+        int logicalScore = (Integer) aptScoringResult.get("logicalScore");
+        int verbalScore = (Integer) aptScoringResult.get("verbalScore");
 
-        // Legacy counts
-        for (Map.Entry<String, Integer> entry : aptMap.entrySet()) {
-            if (entry.getValue() > 0) {
-                totalAptProblems += entry.getValue();
-                activeTopics.add(entry.getKey());
-            }
-        }
+        double aptQuizEffective = aptQuizTotal > 0 ? avgAptQuizPercent * Math.min(1.0, (double) aptQuizTotal / 10.0) : 0.0;
+        int aptitudeScore = aptQuizAttempts > 0
+                ? (int) Math.round(Math.min(100.0, (rawAptitudeScore * 0.85) + (aptQuizEffective * 0.15)))
+                : rawAptitudeScore;
 
-        int totalAptTopics = aptitudeService.getTopics().size();
-        // Volume: target 80 solved problems = 70 pts
-        double aptVolumeScore = Math.min(70.0, ((double) totalAptProblems / 80.0) * 70.0);
-        // Breadth: target 12 topics = 30 pts
-        double aptBreadthScore = totalAptTopics > 0 ? Math.min(30.0, ((double) activeTopics.size() / 12.0) * 30.0) : 0;
-        int aptitudeScore = (int) Math.round(Math.min(100.0, aptVolumeScore + aptBreadthScore));
-
-        // 4. Overall Placement Readiness Score
+        // 5. Overall Placement Readiness Score
         // Weighting: DSA: 40%, Core CS: 35%, Aptitude: 25%
         int overallReadiness = (int) Math.round((dsaScore * 0.40) + (coreCsScore * 0.35) + (aptitudeScore * 0.25));
         overallReadiness = Math.min(100, Math.max(0, overallReadiness));
-
-        // 5. Quiz Statistics (strictly separate from readiness score)
-        List<QuizAttempt> attempts = quizRepository.getAttemptsByUser(userId);
-        int coreCsQuizTotal = 0, coreCsQuizScoreSum = 0, coreCsQuizAttempts = 0;
-        int aptQuizTotal = 0, aptQuizScoreSum = 0, aptQuizAttempts = 0;
-
-        for (QuizAttempt a : attempts) {
-            if ("core_cs".equalsIgnoreCase(a.getType())) {
-                coreCsQuizAttempts++;
-                coreCsQuizScoreSum += a.getScore();
-                coreCsQuizTotal += a.getTotalQuestions();
-            } else {
-                aptQuizAttempts++;
-                aptQuizScoreSum += a.getScore();
-                aptQuizTotal += a.getTotalQuestions();
-            }
-        }
-
-        int avgCoreCsQuizPercent = coreCsQuizTotal > 0 ? (int) Math.round(((double) coreCsQuizScoreSum / coreCsQuizTotal) * 100) : 0;
-        int avgAptQuizPercent = aptQuizTotal > 0 ? (int) Math.round(((double) aptQuizScoreSum / aptQuizTotal) * 100) : 0;
 
         // Strong and Weak Areas
         List<String> strongAreas = new ArrayList<>();
         List<String> weakAreas = new ArrayList<>();
 
-        if (dsaProblems.size() >= 10) strongAreas.add("DSA Problem Solving");
-        else weakAreas.add("DSA Practice (Target 15+ problems)");
+        int categoriesCovered = (Integer) dsaScoringResult.getOrDefault("categoriesCovered", 0);
+        int totalDsaCategories = (Integer) dsaScoringResult.getOrDefault("totalCategories", DSAScoringService.CANONICAL_CATEGORIES.size());
+        if (dsaScore >= 50) {
+            strongAreas.add("DSA Problem Solving (" + dsaScore + "% Readiness)");
+        } else {
+            weakAreas.add("DSA Practice (" + dsaScore + "% Readiness — " + Math.max(0, totalDsaCategories - categoriesCovered) + " topics pending)");
+        }
 
-        if (coreCsScore >= 50) strongAreas.add("Core CS Fundamentals");
-        else weakAreas.add("Core CS Theory (" + (totalCoreTopics - completedCoreTopics) + " topics pending)");
+        if (coreCsScore >= 50) {
+            strongAreas.add("Core CS Fundamentals (" + coreCsScore + "% Readiness)");
+        } else {
+            String quizNote = coreCsQuizAttempts > 0 ? ", Quiz Avg " + avgCoreCsQuizPercent + "%" : ", take quizzes to verify";
+            weakAreas.add("Core CS Theory (" + (totalCoreTopics - completedCoreTopics) + " topics pending" + quizNote + ")");
+        }
 
-        if (aptitudeScore >= 50) strongAreas.add("Quantitative Aptitude");
-        else weakAreas.add("Aptitude Practice (" + (totalAptTopics - activeTopics.size()) + " topics pending)");
+        if (coreCsQuizAttempts > 0 && avgCoreCsQuizPercent < 60) {
+            weakAreas.add("Core CS Quiz Accuracy (" + avgCoreCsQuizPercent + "% avg — revise missed topics)");
+        } else if (coreCsQuizAttempts > 0 && avgCoreCsQuizPercent >= 75) {
+            strongAreas.add("Core CS Quiz Performance (" + avgCoreCsQuizPercent + "% Accuracy)");
+        }
+
+        if (quantScore >= 50) strongAreas.add("Quantitative Aptitude (" + quantScore + "% Readiness)");
+        else weakAreas.add("Quantitative Aptitude (" + quantScore + "% Readiness)");
+
+        if (logicalScore >= 50) strongAreas.add("Logical Reasoning (" + logicalScore + "% Readiness)");
+        else weakAreas.add("Logical Reasoning (" + logicalScore + "% Readiness)");
+
+        if (verbalScore >= 50) strongAreas.add("Verbal Ability (" + verbalScore + "% Readiness)");
+        else weakAreas.add("Verbal Ability (" + verbalScore + "% Readiness)");
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("overallReadiness", overallReadiness);
         result.put("dsaScore", dsaScore);
         result.put("coreCsScore", coreCsScore);
         result.put("aptitudeScore", aptitudeScore);
+        result.put("quantScore", quantScore);
+        result.put("logicalScore", logicalScore);
+        result.put("verbalScore", verbalScore);
 
-        Map<String, Object> dsaStats = new HashMap<>();
-        dsaStats.put("totalSolved", dsaProblems.size());
-        dsaStats.put("completedCount", completedDsaCount > 0 ? completedDsaCount : dsaProblems.size());
-        dsaStats.put("easyCount", easyCount);
-        dsaStats.put("mediumCount", medCount);
-        dsaStats.put("hardCount", hardCount);
-        dsaStats.put("categoriesCovered", dsaCategories.size());
-        result.put("dsaStats", dsaStats);
+        result.put("dsaStats", dsaScoringResult);
+        result.put("dsaBreakdown", dsaScoringResult);
 
         Map<String, Object> coreStats = new HashMap<>();
         coreStats.put("totalTopics", totalCoreTopics);
+        coreStats.put("totalSubjects", coreSubjectService.getSubjects().size());
         coreStats.put("completedTopics", completedCoreTopics);
         coreStats.put("remainingTopics", totalCoreTopics - completedCoreTopics);
+        coreStats.put("topicCoveragePercent", (int) Math.round(topicCoveragePercent));
+        coreStats.put("quizContributionScore", (int) Math.round(coreQuizEffective));
         result.put("coreStats", coreStats);
 
-        Map<String, Object> aptStats = new HashMap<>();
-        aptStats.put("totalProblemsSolved", totalAptProblems);
-        aptStats.put("individualSaved", aptProblems.size());
-        aptStats.put("individualCompleted", aptCompletedCount);
-        aptStats.put("topicsCovered", activeTopics.size());
-        aptStats.put("totalTopics", totalAptTopics);
-        aptStats.put("easyCount", aptEasy);
-        aptStats.put("mediumCount", aptMed);
-        aptStats.put("hardCount", aptHard);
-        result.put("aptitudeStats", aptStats);
-
-        Map<String, Object> quizStats = new HashMap<>();
-        quizStats.put("totalAttempts", attempts.size());
-        quizStats.put("coreCsAttempts", coreCsQuizAttempts);
-        quizStats.put("coreCsAverageScore", avgCoreCsQuizPercent);
-        quizStats.put("aptitudeAttempts", aptQuizAttempts);
-        quizStats.put("aptitudeAverageScore", avgAptQuizPercent);
+        result.put("aptitudeStats", aptScoringResult);
+        result.put("aptitudeBreakdown", aptScoringResult);
         result.put("quizStats", quizStats);
 
         result.put("strongAreas", strongAreas);
         result.put("weakAreas", weakAreas);
 
-        // Include streak info if available
         if (streakService != null) {
             Map<String, Object> streak = streakService.getStreakInfo(userId, clientToday);
             result.put("streak", streak);

@@ -1,273 +1,565 @@
 package service;
 
+import model.CoreSubject;
+import model.CoreTopic;
 import model.QuizAttempt;
 import model.QuizQuestion;
+import repository.ProgressRepository;
 import repository.QuizRepository;
+import service.quizbank.AptitudeQuestionBank;
+import service.quizbank.QuizBankHelper;
+import util.SimpleJson;
 
 import java.util.*;
 
 public class QuizService {
+    private static final int DEFAULT_EASY_COUNT = 12;
+    private static final int DEFAULT_MEDIUM_COUNT = 12;
+    private static final int DEFAULT_HARD_COUNT = 10;
+    private static final int DEFAULT_MIXED_COUNT = 15;
+    private static final int MAX_SESSION_SIZE = 50;
+    private static final int MIN_QUESTIONS_FOR_AUTO_TOPIC_COMPLETION = 5;
+    private static final int PASS_THRESHOLD_PERCENT = 70;
+
     private final QuizRepository quizRepository;
+    private CoreSubjectService coreSubjectService;
+    private ProgressRepository progressRepository;
     private StreakService streakService;
 
+    private static final Map<String, List<String>> LEGACY_APT_MAP = Map.of(
+            "apt_numbers", List.of("Numbers", "Divisibility", "HCF and LCM"),
+            "apt_time_work", List.of("Time and Work", "Pipes and Cisterns"),
+            "apt_profit_loss", List.of("Percentage", "Profit and Loss", "Simple Interest", "Compound Interest"),
+            "apt_speed_dist", List.of("Time, Speed and Distance", "Boats and Streams")
+    );
+
     public QuizService(QuizRepository quizRepository) {
+        this(quizRepository, null, null);
+    }
+
+    public QuizService(QuizRepository quizRepository, CoreSubjectService coreSubjectService, ProgressRepository progressRepository) {
         this.quizRepository = quizRepository;
-        seedQuestionPoolIfEmpty();
+        this.coreSubjectService = coreSubjectService;
+        this.progressRepository = progressRepository;
+        syncQuestionPool();
     }
 
     public void setStreakService(StreakService streakService) {
         this.streakService = streakService;
     }
 
-    private void seedQuestionPoolIfEmpty() {
-        if (!quizRepository.getAllQuestions().isEmpty()) {
-            return;
-        }
+    public void setCoreSubjectService(CoreSubjectService coreSubjectService) {
+        this.coreSubjectService = coreSubjectService;
+    }
 
+    public void setProgressRepository(ProgressRepository progressRepository) {
+        this.progressRepository = progressRepository;
+    }
+
+    public void syncQuestionPool() {
         List<QuizQuestion> pool = new ArrayList<>();
-
-        // === DBMS Questions ===
-        addQ(pool, "dbms_q1", "dbms", "core_cs", "Which normal form deals with removing multi-valued dependencies?",
-                List.of("1NF", "2NF", "3NF", "4NF"), 3, "4NF addresses multi-valued dependencies that are not functional dependencies.");
-        addQ(pool, "dbms_q2", "dbms", "core_cs", "In ACID properties, what does 'I' stand for?",
-                List.of("Integration", "Isolation", "Integrity", "Iteration"), 1, "Isolation ensures that concurrent execution of transactions leaves the database in the same state as if executed serially.");
-        addQ(pool, "dbms_q3", "dbms", "core_cs", "Which SQL clause is used to filter records after aggregation with GROUP BY?",
-                List.of("WHERE", "HAVING", "FILTER", "ORDER BY"), 1, "The HAVING clause was added to SQL because the WHERE keyword cannot be used with aggregate functions.");
-        addQ(pool, "dbms_q4", "dbms", "core_cs", "What type of index alters the physical storage order of rows in a table?",
-                List.of("Clustered Index", "Non-clustered Index", "Bitmap Index", "Unique Secondary Index"), 0, "A clustered index defines the physical order in which data is stored in the table.");
-        addQ(pool, "dbms_q5", "dbms", "core_cs", "Which lock allows concurrent transactions to read data but not update it?",
-                List.of("Exclusive Lock (X)", "Shared Lock (S)", "Two-Phase Lock", "Intent Exclusive Lock"), 1, "Shared locks (S) permit concurrent transactions to read (SELECT) a resource but not modify it.");
-        addQ(pool, "dbms_q6", "dbms", "core_cs", "Which relational algebra operation combines rows from two tables based on a related column?",
-                List.of("Projection", "Selection", "Join", "Cartesian Product"), 2, "A Join operation merges tuples from two relations satisfying a specified join condition.");
-        addQ(pool, "dbms_q7", "dbms", "core_cs", "What is the primary objective of Database Normalization?",
-                List.of("Increase disk usage", "Eliminate data redundancy & anomalies", "Encrypt user passwords", "Speed up table scans"), 1, "Normalization organizes database tables to minimize redundancy and avoid insertion, deletion, and update anomalies.");
-        addQ(pool, "dbms_q8", "dbms", "core_cs", "In B+ Trees used in databases, where are data pointers actually stored?",
-                List.of("Only in root node", "In all internal nodes", "Only in leaf nodes", "Distributed randomly"), 2, "In B+ trees, data records or pointers are solely stored in the leaf nodes, connected as a linked list for fast range queries.");
-        addQ(pool, "dbms_q9", "dbms", "core_cs", "A super key with no redundant attributes is called a:",
-                List.of("Foreign Key", "Candidate Key", "Surrogate Key", "Composite Index"), 1, "A candidate key is a minimal super key having no extraneous attributes.");
-        addQ(pool, "dbms_q10", "dbms", "core_cs", "Which transaction isolation level prevents Dirty Reads but permits Non-repeatable Reads?",
-                List.of("Read Uncommitted", "Read Committed", "Repeatable Read", "Serializable"), 1, "Read Committed ensures only committed data is read, avoiding dirty reads.");
-        addQ(pool, "dbms_q11", "dbms", "core_cs", "What does the TRUNCATE command do compared to DELETE?",
-                List.of("Deletes rows without dropping table, resetting identity, and is non-rollbackable in some DBs", "Deletes database schema", "Only modifies column datatypes", "Replaces NULL with zero"), 0, "TRUNCATE is a DDL operation that empties a table completely and typically executes faster than DELETE.");
-        addQ(pool, "dbms_q12", "dbms", "core_cs", "Which phase of Two-Phase Locking (2PL) releases acquired locks?",
-                List.of("Growing Phase", "Shrinking Phase", "Waiting Phase", "Deadlock Phase"), 1, "In the shrinking phase of 2PL, locks are only released and no new locks can be acquired.");
-        addQ(pool, "dbms_q13", "dbms", "core_cs", "Which constraint ensures that child table values exist in the parent table?",
-                List.of("PRIMARY KEY", "FOREIGN KEY", "UNIQUE", "CHECK"), 1, "A FOREIGN KEY enforces referential integrity between two tables.");
-        addQ(pool, "dbms_q14", "dbms", "core_cs", "What is the time complexity of searching a record using a B+ tree index?",
-                List.of("O(1)", "O(log N)", "O(N)", "O(N log N)"), 1, "Searching a balanced B+ tree takes logarithmic time O(log N).");
-        addQ(pool, "dbms_q15", "dbms", "core_cs", "Which SQL keyword eliminates duplicate rows from query output?",
-                List.of("UNIQUE", "DISTINCT", "DIFFERENT", "REMOVE_DUPLICATES"), 1, "The SELECT DISTINCT statement is used to return only distinct (different) values.");
-
-        // === Operating Systems Questions ===
-        addQ(pool, "os_q1", "os", "core_cs", "Which state transition is NOT valid in a standard process lifecycle?",
-                List.of("Ready -> Running", "Running -> Blocked/Waiting", "Blocked/Waiting -> Running", "Blocked/Waiting -> Ready"), 2, "A blocked process must first enter the Ready state before the CPU scheduler can dispatch it to Running.");
-        addQ(pool, "os_q2", "os", "core_cs", "Which CPU scheduling algorithm is completely free from starvation?",
-                List.of("Shortest Job First (SJF)", "Priority Scheduling", "Round Robin", "Shortest Remaining Time First"), 2, "Round Robin uses time slices (quanta) guaranteeing every ready process fair execution without starvation.");
-        addQ(pool, "os_q3", "os", "core_cs", "Which condition is NOT one of the 4 necessary Coffman conditions for deadlock?",
-                List.of("Mutual Exclusion", "Hold and Wait", "Preemption Allowed", "Circular Wait"), 2, "No preemption is the condition. Allowing preemption prevents or breaks deadlock.");
-        addQ(pool, "os_q4", "os", "core_cs", "What hardware component translates virtual addresses to physical addresses?",
-                List.of("ALU", "Memory Management Unit (MMU)", "DMA Controller", "Bus Arbiter"), 1, "The MMU hardware unit handles virtual-to-physical address translation via page tables.");
-        addQ(pool, "os_q5", "os", "core_cs", "What is the phenomenon where adding more page frames increases page faults in FIFO?",
-                List.of("Thrashing", "Belady's Anomaly", "Cache Coherence", "Convoy Effect"), 1, "Belady's Anomaly is the counter-intuitive situation where increasing page frames leads to more page faults in FIFO page replacement.");
-        addQ(pool, "os_q6", "os", "core_cs", "What is the main advantage of user-level threads over kernel-level threads?",
-                List.of("Fast context switching without kernel trap", "True multicore parallel execution", "Better hardware fault tolerance", "Direct hardware interrupt handling"), 0, "User-level threads can switch contexts in user space without incurring the overhead of a system call or kernel mode switch.");
-        addQ(pool, "os_q7", "os", "core_cs", "Which algorithm is used in Operating Systems for deadlock avoidance?",
-                List.of("Dijkstra's Algorithm", "Banker's Algorithm", "Kruskal's Algorithm", "Dekker's Algorithm"), 1, "Banker's Algorithm tests for safety by simulating the allocation of predetermined maximum possible amounts of all resources.");
-        addQ(pool, "os_q8", "os", "core_cs", "What is 'Thrashing' in an Operating System?",
-                List.of("High CPU utilization with zero I/O", "Excessive paging activity where OS spends more time swapping than executing", "Deadlock between multiple CPU cores", "Hard disk failure"), 1, "Thrashing occurs when the system spends more time paging data in and out than executing instructions.");
-        addQ(pool, "os_q9", "os", "core_cs", "What does a counting semaphore initialized to value N represent?",
-                List.of("N available units of a shared resource", "A binary mutex", "Number of CPU cores", "System boot counter"), 0, "A counting semaphore initialized to N manages access to a pool of N identical resources.");
-        addQ(pool, "os_q10", "os", "core_cs", "In Unix/Linux, which system call creates a new child process?",
-                List.of("exec()", "fork()", "pthread_create()", "wait()"), 1, "fork() creates a new process by duplicating the calling process.");
-        addQ(pool, "os_q11", "os", "core_cs", "What is the primary cause of internal fragmentation in memory?",
-                List.of("Dynamic variable-sized partitions", "Fixed-size page allocation exceeding required process bytes", "Deadlocks", "High network latency"), 1, "Internal fragmentation occurs when allocated storage is larger than requested storage, such as the last page in paging.");
-        addQ(pool, "os_q12", "os", "core_cs", "Which disk scheduling algorithm selects requests with minimum seek time from current head?",
-                List.of("FCFS", "SSTF (Shortest Seek Time First)", "SCAN", "C-LOOK"), 1, "SSTF selects the disk I/O request with the minimum seek distance from the current head position.");
-        addQ(pool, "os_q13", "os", "core_cs", "What is a 'Zombie' process in Unix?",
-                List.of("A process consuming 100% CPU", "A terminated process whose parent has not yet called wait()", "A kernel background daemon", "A swapped out process"), 1, "A zombie process has finished execution but still has an entry in the process table because its exit status is yet to be read by the parent.");
-        addQ(pool, "os_q14", "os", "core_cs", "What is the Translation Lookaside Buffer (TLB)?",
-                List.of("A hardware cache for virtual-to-physical page table translations", "A disk cache for file blocks", "A queue of ready processes", "A stack buffer for local variables"), 0, "The TLB is a high-speed associative hardware cache that speeds up virtual address translation by caching page table entries.");
-
-        // === Computer Networks Questions ===
-        addQ(pool, "cn_q1", "cn", "core_cs", "Which layer of the OSI model is responsible for end-to-end reliable transmission and flow control?",
-                List.of("Network Layer", "Data Link Layer", "Transport Layer", "Session Layer"), 2, "The Transport Layer (TCP) manages end-to-end communication, segmentation, flow control, and error recovery.");
-        addQ(pool, "cn_q2", "cn", "core_cs", "Which flags are exchanged during the TCP 3-way handshake?",
-                List.of("SYN -> SYN-ACK -> ACK", "ACK -> SYN -> SYN-ACK", "SYN -> ACK -> FIN", "RST -> SYN -> ACK"), 0, "TCP establishes a connection using SYN, SYN-ACK, and ACK flags.");
-        addQ(pool, "cn_q3", "cn", "core_cs", "What is the default port number for HTTPS?",
-                List.of("80", "8080", "443", "22"), 2, "HTTPS uses port 443 by default for encrypted web traffic.");
-        addQ(pool, "cn_q4", "cn", "core_cs", "What protocol is used to map an IP address to a physical MAC address on a local network?",
-                List.of("DNS", "ARP", "DHCP", "ICMP"), 1, "Address Resolution Protocol (ARP) translates 32-bit IPv4 addresses into 48-bit MAC addresses.");
-        addQ(pool, "cn_q5", "cn", "core_cs", "Which transport layer protocol does DNS primarily use for standard name resolution queries?",
-                List.of("TCP", "UDP", "SCTP", "ICMP"), 1, "Standard DNS queries typically use UDP port 53 because it is lightweight and low-latency.");
-        addQ(pool, "cn_q6", "cn", "core_cs", "What is the maximum number of usable host addresses in a /24 IPv4 subnet?",
-                List.of("256", "254", "255", "128"), 1, "A /24 subnet has 2^(32-24) = 256 addresses, minus 2 (network and broadcast addresses) = 254 hosts.");
-        addQ(pool, "cn_q7", "cn", "core_cs", "Which HTTP status code signifies 'Unauthorized'?",
-                List.of("400", "401", "403", "404"), 1, "401 indicates the request lacks valid authentication credentials for the target resource.");
-        addQ(pool, "cn_q8", "cn", "core_cs", "Which routing protocol uses Dijkstra's algorithm to compute shortest paths?",
-                List.of("RIP", "BGP", "OSPF", "EGP"), 2, "Open Shortest Path First (OSPF) uses Dijkstra's link-state algorithm to calculate the loop-free shortest path tree.");
-        addQ(pool, "cn_q9", "cn", "core_cs", "What is the purpose of the TTL (Time to Live) field in an IPv4 packet header?",
-                List.of("Record packet creation timestamp", "Prevent packets from looping endlessly in networks", "Enforce encryption duration", "Limit connection speed"), 1, "TTL is decremented by each router; when it hits 0, the packet is discarded and an ICMP Time Exceeded is returned.");
-        addQ(pool, "cn_q10", "cn", "core_cs", "Which of the following is an idempotent HTTP method?",
-                List.of("POST", "PUT", "CONNECT", "PATCH (non-standard)"), 1, "PUT is idempotent; making multiple identical requests has the same effect as making a single request.");
-        addQ(pool, "cn_q11", "cn", "core_cs", "What protocol does Ping utility use to test host reachability?",
-                List.of("TCP", "UDP", "ICMP", "IGMP"), 2, "Ping uses ICMP Echo Request and Echo Reply messages.");
-        addQ(pool, "cn_q12", "cn", "core_cs", "Which protocol dynamically assigns IP addresses to devices on a network?",
-                List.of("DNS", "DHCP", "SNMP", "NTP"), 1, "Dynamic Host Configuration Protocol (DHCP) automatically assigns IP configuration to network clients.");
-
-        // === OOP Questions ===
-        addQ(pool, "oop_q1", "oop", "core_cs", "Which OOP concept involves binding data and the methods that manipulate that data into a single unit?",
-                List.of("Inheritance", "Polymorphism", "Encapsulation", "Abstraction"), 2, "Encapsulation is the bundling of data and the methods that operate on that data, restricting direct access from outside.");
-        addQ(pool, "oop_q2", "oop", "core_cs", "In Java, what happens if a class does not define any constructor?",
-                List.of("The class cannot be instantiated", "Compiler provides a default no-argument constructor", "Runtime error occurs", "All variables become static"), 1, "If no explicit constructor is provided, the Java compiler automatically generates a public no-arg default constructor.");
-        addQ(pool, "oop_q3", "oop", "core_cs", "Which OOP feature allows a subclass to provide a specific implementation of a method already defined in its superclass?",
-                List.of("Method Overloading", "Method Overriding", "Method Shadowing", "Constructor Chaining"), 1, "Method Overriding allows runtime polymorphism where a subclass redefines a method with identical signature.");
-        addQ(pool, "oop_q4", "oop", "core_cs", "Which of the following violates the Liskov Substitution Principle (LSP)?",
-                List.of("A subclass strengthens preconditions", "A subclass extends base behavior without modifying invariants", "A subclass can be used anywhere base class is expected", "A subclass implements an interface"), 0, "LSP requires that subtypes must be substitutable for their base types; strengthening preconditions in a subtype breaks this expectation.");
-        addQ(pool, "oop_q5", "oop", "core_cs", "What is the Diamond Problem in Object-Oriented Programming?",
-                List.of("Memory leak in linked lists", "Ambiguity arising from multiple inheritance when two parent classes inherit from the same grandparent", "Circular dependency between packages", "Recursive constructor invocation"), 1, "The Diamond Problem occurs in multiple inheritance when a class inherits from two classes that both inherit from a single base class, causing ambiguous method resolution.");
-        addQ(pool, "oop_q6", "oop", "core_cs", "Can an abstract class in Java have concrete methods and instance variables?",
-                List.of("No, abstract classes only contain method declarations", "Yes, abstract classes can have state and implemented methods", "Only static methods are allowed", "Only final variables are allowed"), 1, "Unlike pure interfaces (historically), abstract classes can maintain state (instance variables) and implement concrete methods.");
-        addQ(pool, "oop_q7", "oop", "core_cs", "Which keyword prevents a method from being overridden in Java?",
-                List.of("static", "final", "const", "abstract"), 1, "The 'final' keyword on a method prevents subclasses from overriding it.");
-        addQ(pool, "oop_q8", "oop", "core_cs", "What type of polymorphism is method overloading?",
-                List.of("Runtime Polymorphism", "Compile-time (Static) Polymorphism", "Coercion Polymorphism", "Subtyping"), 1, "Method overloading is resolved at compile time based on parameter types and counts.");
-        addQ(pool, "oop_q9", "oop", "core_cs", "Which design pattern ensures that a class has only one instance and provides a global point of access to it?",
-                List.of("Factory Pattern", "Singleton Pattern", "Observer Pattern", "Adapter Pattern"), 1, "The Singleton pattern restricts class instantiation to a single object instance.");
-        addQ(pool, "oop_q10", "oop", "core_cs", "What is the main purpose of the 'super' keyword in Java?",
-                List.of("Call methods and constructors of the parent class", "Declare a global constant", "Override access specifiers", "Terminate execution"), 0, "The 'super' keyword refers to the immediate parent class object and is used to invoke superclass constructors and methods.");
-
-        // === DSA Concepts Questions ===
-        addQ(pool, "dsa_q1", "dsa_concept", "core_cs", "What is the average time complexity of searching in a Hash Table with good hash distribution?",
-                List.of("O(log N)", "O(1)", "O(N)", "O(N log N)"), 1, "Hash table lookups average O(1) constant time when collisions are minimal.");
-        addQ(pool, "dsa_q2", "dsa_concept", "core_cs", "Which data structure is best suited for implementing a Breadth-First Search (BFS)?",
-                List.of("Stack", "Queue", "Priority Queue", "Binary Search Tree"), 1, "Queue (FIFO) is standard for BFS to visit nodes level-by-level.");
-        addQ(pool, "dsa_q3", "dsa_concept", "core_cs", "What is the worst-case time complexity of QuickSort?",
-                List.of("O(N log N)", "O(N)", "O(N^2)", "O(log N)"), 2, "QuickSort degrades to O(N^2) when the pivot choice is consistently the smallest or largest element (e.g. already sorted array without random pivot).");
-        addQ(pool, "dsa_q4", "dsa_concept", "core_cs", "What algorithm detects a cycle in a linked list in O(N) time and O(1) space?",
-                List.of("Kadane's Algorithm", "Floyd's Tortoise and Hare (Slow & Fast Pointers)", "Tarjan's Algorithm", "Kruskal's Algorithm"), 1, "Floyd's Cycle Finding algorithm uses slow and fast pointers to detect cycles without extra memory.");
-        addQ(pool, "dsa_q5", "dsa_concept", "core_cs", "Which traversal of a Binary Search Tree (BST) visits keys in sorted ascending order?",
-                List.of("Preorder", "Inorder", "Postorder", "Level-order"), 1, "An Inorder traversal (Left, Root, Right) of a BST produces elements in strictly ascending sorted order.");
-        addQ(pool, "dsa_q6", "dsa_concept", "core_cs", "What is the height of a balanced binary tree with N nodes?",
-                List.of("O(1)", "O(log N)", "O(N)", "O(N log N)"), 1, "A balanced binary tree with N nodes has height O(log N).");
-        addQ(pool, "dsa_q7", "dsa_concept", "core_cs", "Which algorithm is used to find Single-Source Shortest Paths in a graph with non-negative edge weights?",
-                List.of("Prim's Algorithm", "Dijkstra's Algorithm", "Floyd-Warshall", "Bellman-Ford"), 1, "Dijkstra's algorithm greedily finds shortest paths from a source to all other vertices in non-negative weighted graphs.");
-        addQ(pool, "dsa_q8", "dsa_concept", "core_cs", "What two properties must a problem have to be solvable by Dynamic Programming?",
-                List.of("Greedy choice & divide-and-conquer", "Optimal substructure & overlapping subproblems", "Linearity & recursion", "Sorting & hashing"), 1, "Dynamic programming requires overlapping subproblems (avoiding redundant calculations) and optimal substructure (optimal solution composed of optimal sub-solutions).");
-
-        // === Aptitude Questions (across the 16 topics) ===
-        addQ(pool, "apt_q1", "apt_numbers", "aptitude", "What is the unit digit in the product (784 * 618 * 917 * 463)?",
-                List.of("2", "4", "6", "8"), 0, "Unit digits are 4, 8, 7, 3. (4 * 8) = 32 (unit 2); (2 * 7) = 14 (unit 4); (4 * 3) = 12 (unit 2).");
-        addQ(pool, "apt_q2", "apt_numbers", "aptitude", "The sum of the first 50 natural numbers is:",
-                List.of("1225", "1275", "1250", "1300"), 1, "Sum = n(n+1)/2 = 50 * 51 / 2 = 1275.");
-        addQ(pool, "apt_q3", "apt_divisibility", "aptitude", "A number is divisible by 9 if and only if:",
-                List.of("Its last digit is 9", "The sum of its digits is divisible by 9", "It is divisible by both 3 and 6", "Its last two digits are divisible by 9"), 1, "A number is divisible by 9 if the sum of its individual digits is a multiple of 9.");
-        addQ(pool, "apt_q4", "apt_hcf_lcm", "aptitude", "The HCF and LCM of two numbers are 12 and 336 respectively. If one number is 84, find the other:",
-                List.of("36", "48", "54", "64"), 1, "Product of numbers = HCF * LCM. Other number = (12 * 336) / 84 = 4032 / 84 = 48.");
-        addQ(pool, "apt_q5", "apt_series", "aptitude", "Find the 10th term of the AP: 3, 7, 11, 15, ...",
-                List.of("35", "39", "41", "43"), 1, "Tn = a + (n-1)d = 3 + (10-1)*4 = 3 + 36 = 39.");
-        addQ(pool, "apt_q6", "apt_ratio_prop", "aptitude", "If A:B = 2:3 and B:C = 4:5, what is A:B:C?",
-                List.of("8:12:15", "6:9:15", "4:6:10", "8:10:15"), 0, "Multiply first ratio by 4 and second by 3: A:B = 8:12, B:C = 12:15 -> A:B:C = 8:12:15.");
-        addQ(pool, "apt_q7", "apt_time_work", "aptitude", "A can finish a task in 10 days and B in 15 days. How long will they take working together?",
-                List.of("5 days", "6 days", "7.5 days", "8 days"), 1, "Combined 1-day work = 1/10 + 1/15 = 5/30 = 1/6. Total days = 6 days.");
-        addQ(pool, "apt_q8", "apt_profit_loss", "aptitude", "An item purchased for Rs. 500 is sold for Rs. 650. What is the profit percentage?",
-                List.of("25%", "30%", "20%", "35%"), 1, "Profit = 650 - 500 = 150. Profit % = (150/500) * 100 = 30%.");
-        addQ(pool, "apt_q9", "apt_percentage", "aptitude", "If A's salary is 25% more than B's salary, then B's salary is what % less than A's?",
-                List.of("20%", "25%", "16.66%", "33.33%"), 0, "Formula: [r / (100 + r)] * 100 = [25 / 125] * 100 = 20%.");
-        addQ(pool, "apt_q10", "apt_speed_dist", "aptitude", "A train 150 m long crosses a pole in 10 seconds. What is its speed in km/h?",
-                List.of("45 km/h", "54 km/h", "60 km/h", "72 km/h"), 1, "Speed in m/s = 150 / 10 = 15 m/s. In km/h = 15 * (18/5) = 54 km/h.");
-        addQ(pool, "apt_q11", "apt_simple_int", "aptitude", "Find the simple interest on Rs. 8000 at 5% per annum for 3 years:",
-                List.of("Rs. 1000", "Rs. 1200", "Rs. 1400", "Rs. 1500"), 1, "SI = (P * R * T) / 100 = (8000 * 5 * 3) / 100 = 1200.");
-        addQ(pool, "apt_q12", "apt_compound_int", "aptitude", "What is the compound interest on Rs. 10,000 at 10% per annum compounded annually for 2 years?",
-                List.of("Rs. 2000", "Rs. 2100", "Rs. 2200", "Rs. 2500"), 1, "Amount = 10000 * (1.1)^2 = 12100. CI = 12100 - 10000 = 2100.");
-        addQ(pool, "apt_q13", "apt_probability", "aptitude", "What is the probability of getting a sum of 7 when rolling two standard 6-sided dice?",
-                List.of("1/6", "1/12", "5/36", "7/36"), 0, "Favorable outcomes: (1,6), (2,5), (3,4), (4,3), (5,2), (6,1) = 6. Total = 36. Probability = 6/36 = 1/6.");
-        addQ(pool, "apt_q14", "apt_perm_comb", "aptitude", "In how many ways can the letters of the word 'LEADER' be arranged?",
-                List.of("720", "360", "120", "480"), 1, "Word has 6 letters with 'E' repeating twice: 6! / 2! = 720 / 2 = 360.");
-        addQ(pool, "apt_q15", "apt_mix_all", "aptitude", "In what ratio must tea at Rs. 62/kg be mixed with tea at Rs. 72/kg so that the mixture is worth Rs. 64.50/kg?",
-                List.of("3:1", "3:2", "4:3", "5:3"), 0, "By alligation: (72 - 64.5) : (64.5 - 62) = 7.5 : 2.5 = 3 : 1.");
-        addQ(pool, "apt_q16", "apt_pipes_cist", "aptitude", "Pipe A fills a tank in 6 hours and Pipe B empties it in 8 hours. If both open, how long to fill?",
-                List.of("12 hours", "18 hours", "24 hours", "30 hours"), 2, "Net rate = 1/6 - 1/8 = (4 - 3)/24 = 1/24. Tank fills in 24 hours.");
-
+        pool.addAll(QuizBankHelper.buildAllCoreQuestions());
+        pool.addAll(AptitudeQuestionBank.buildAllAptitudeQuestions());
         quizRepository.addQuestions(pool);
     }
 
-    private void addQ(List<QuizQuestion> list, String id, String topicId, String type, String q, List<String> opts, int correctIdx, String expl) {
-        list.add(new QuizQuestion(id, topicId, type, q, opts, correctIdx, expl));
+    public Map<String, Object> getQuizMetadata(String userId) {
+        List<QuizQuestion> allQuestions = quizRepository.getAllQuestions();
+        Set<String> completedTopics = (progressRepository != null && userId != null)
+                ? progressRepository.getCompletedCoreTopics(userId)
+                : Collections.emptySet();
+
+        // Count questions by topicId and difficulty
+        Map<String, Map<String, Integer>> countsByTopic = new HashMap<>();
+        int totalCoreQuestions = 0;
+        int totalAptQuestions = 0;
+        for (QuizQuestion q : allQuestions) {
+            if ("aptitude".equalsIgnoreCase(q.getSubjectOrType())) {
+                totalAptQuestions++;
+            } else {
+                totalCoreQuestions++;
+            }
+            String tid = q.getTopicId() != null ? q.getTopicId() : "";
+            String diff = QuizQuestion.normalizeDifficulty(q.getDifficulty());
+            Map<String, Integer> c = countsByTopic.computeIfAbsent(tid, k -> new HashMap<>());
+            c.put("total", c.getOrDefault("total", 0) + 1);
+            c.put(diff, c.getOrDefault(diff, 0) + 1);
+        }
+
+        List<Map<String, Object>> subjectList = new ArrayList<>();
+        if (coreSubjectService != null) {
+            for (CoreSubject sub : coreSubjectService.getSubjects()) {
+                Map<String, Object> subMap = new LinkedHashMap<>();
+                subMap.put("id", sub.getId());
+                subMap.put("name", sub.getName());
+                subMap.put("description", sub.getDescription());
+
+                int subjectQuestionCount = 0;
+                int easyCount = 0;
+                int mediumCount = 0;
+                int hardCount = 0;
+                int completedCount = 0;
+
+                List<Map<String, Object>> topicList = new ArrayList<>();
+                for (CoreTopic t : sub.getTopics()) {
+                    Map<String, Integer> tc = countsByTopic.getOrDefault(t.getId(), Collections.emptyMap());
+                    int qTotal = tc.getOrDefault("total", 0);
+                    int qEasy = tc.getOrDefault("Easy", 0);
+                    int qMed = tc.getOrDefault("Medium", 0);
+                    int qHard = tc.getOrDefault("Hard", 0);
+                    boolean isCompleted = completedTopics.contains(t.getId());
+                    if (isCompleted) completedCount++;
+
+                    subjectQuestionCount += qTotal;
+                    easyCount += qEasy;
+                    mediumCount += qMed;
+                    hardCount += qHard;
+
+                    Map<String, Object> tMap = new LinkedHashMap<>();
+                    tMap.put("id", t.getId());
+                    tMap.put("name", t.getName());
+                    tMap.put("description", t.getDescription());
+                    tMap.put("completed", isCompleted);
+                    tMap.put("questionCount", qTotal);
+                    tMap.put("easyCount", qEasy);
+                    tMap.put("mediumCount", qMed);
+                    tMap.put("hardCount", qHard);
+                    topicList.add(tMap);
+                }
+
+                subMap.put("topics", topicList);
+                subMap.put("totalTopics", sub.getTopics().size());
+                subMap.put("completedTopics", completedCount);
+                subMap.put("questionCount", subjectQuestionCount);
+                subMap.put("easyCount", easyCount);
+                subMap.put("mediumCount", mediumCount);
+                subMap.put("hardCount", hardCount);
+                subjectList.add(subMap);
+            }
+        }
+
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("subjects", subjectList);
+        meta.put("totalSubjects", subjectList.size());
+        meta.put("totalCoreQuestions", totalCoreQuestions);
+        meta.put("totalAptitudeQuestions", totalAptQuestions);
+        meta.put("passThresholdPercent", PASS_THRESHOLD_PERCENT);
+        meta.put("minQuestionsForCompletion", MIN_QUESTIONS_FOR_AUTO_TOPIC_COMPLETION);
+        Map<String, Integer> modeDefaults = new LinkedHashMap<>();
+        modeDefaults.put("Easy", DEFAULT_EASY_COUNT);
+        modeDefaults.put("Medium", DEFAULT_MEDIUM_COUNT);
+        modeDefaults.put("Hard", DEFAULT_HARD_COUNT);
+        modeDefaults.put("Mixed", DEFAULT_MIXED_COUNT);
+        meta.put("modeDefaults", modeDefaults);
+        if (userId != null) {
+            meta.put("analytics", getUserQuizAnalytics(userId));
+        }
+        return meta;
+    }
+
+    public static String normalizeQuizMode(String rawMode) {
+        if (rawMode == null || rawMode.isBlank()) return "Mixed";
+        String lower = rawMode.trim().toLowerCase();
+        if ("easy".equals(lower)) return "Easy";
+        if ("medium".equals(lower)) return "Medium";
+        if ("hard".equals(lower)) return "Hard";
+        return "Mixed";
+    }
+
+    public static int defaultCountForMode(String normalizedMode) {
+        if ("Easy".equals(normalizedMode)) return DEFAULT_EASY_COUNT;
+        if ("Medium".equals(normalizedMode)) return DEFAULT_MEDIUM_COUNT;
+        if ("Hard".equals(normalizedMode)) return DEFAULT_HARD_COUNT;
+        return DEFAULT_MIXED_COUNT;
     }
 
     public List<Map<String, Object>> generateQuizSession(String topicOrType) {
-        List<QuizQuestion> candidates;
-        if ("core_cs".equalsIgnoreCase(topicOrType) || "aptitude".equalsIgnoreCase(topicOrType)) {
-            candidates = quizRepository.getQuestionsByType(topicOrType);
+        return generateQuizSession(topicOrType, "Mixed", defaultCountForMode("Mixed"));
+    }
+
+    public List<Map<String, Object>> generateQuizSession(String topicOrSubject, String difficulty, int requestedCount) {
+        Map<String, Object> details = generateQuizSessionDetails(topicOrSubject, difficulty, requestedCount > 0 ? requestedCount : null);
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> qs = (List<Map<String, Object>>) details.get("questions");
+        return qs;
+    }
+
+    public Map<String, Object> generateQuizSessionDetails(String topicOrSubject, String difficultyMode, Integer requestedCount) {
+        String key = (topicOrSubject == null || topicOrSubject.isBlank()) ? "core_cs" : topicOrSubject.trim();
+        String mode = normalizeQuizMode(difficultyMode);
+
+        // Deduplicate candidates by ID while preserving question bank contents
+        List<QuizQuestion> rawCandidates = resolveCandidateQuestions(key);
+        Map<String, QuizQuestion> uniqueById = new LinkedHashMap<>();
+        for (QuizQuestion q : rawCandidates) {
+            if (q != null && q.getId() != null) {
+                uniqueById.putIfAbsent(q.getId(), q);
+            }
+        }
+        List<QuizQuestion> bankCandidates = new ArrayList<>(uniqueById.values());
+        int bankTotalAvailable = bankCandidates.size();
+
+        List<QuizQuestion> selected;
+        int modeAvailableCount;
+
+        if (!"Mixed".equals(mode)) {
+            List<QuizQuestion> filtered = new ArrayList<>();
+            for (QuizQuestion q : bankCandidates) {
+                if (mode.equalsIgnoreCase(q.getDifficulty())) {
+                    filtered.add(q);
+                }
+            }
+            modeAvailableCount = filtered.size();
+            int targetCount = computeEffectiveCount(mode, modeAvailableCount, requestedCount);
+            Collections.shuffle(filtered);
+            selected = new ArrayList<>(filtered.subList(0, targetCount));
         } else {
-            candidates = quizRepository.getQuestionsByTopic(topicOrType);
-            if (candidates.isEmpty()) {
-                candidates = quizRepository.getQuestionsByType(topicOrType.startsWith("apt") ? "aptitude" : "core_cs");
+            modeAvailableCount = bankTotalAvailable;
+            int targetCount = computeEffectiveCount("Mixed", modeAvailableCount, requestedCount);
+            selected = selectStratifiedMixedQuestions(bankCandidates, targetCount);
+        }
+
+        Map<String, Integer> sessionDiffBreakdown = new LinkedHashMap<>();
+        sessionDiffBreakdown.put("Easy", 0);
+        sessionDiffBreakdown.put("Medium", 0);
+        sessionDiffBreakdown.put("Hard", 0);
+
+        List<Map<String, Object>> sessionQuestions = new ArrayList<>();
+        for (QuizQuestion q : selected) {
+            String nd = QuizQuestion.normalizeDifficulty(q.getDifficulty());
+            sessionDiffBreakdown.put(nd, sessionDiffBreakdown.getOrDefault(nd, 0) + 1);
+            sessionQuestions.add(q.toMap(false)); // Never expose answer before user submits
+        }
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("topic", key);
+        result.put("mode", mode);
+        result.put("difficulty", "Mixed".equals(mode) ? "ALL" : mode);
+        result.put("bankTotalAvailable", bankTotalAvailable);
+        result.put("modeAvailableCount", modeAvailableCount);
+        result.put("count", sessionQuestions.size());
+        result.put("difficultyBreakdown", sessionDiffBreakdown);
+        result.put("questions", sessionQuestions);
+        return result;
+    }
+
+    private int computeEffectiveCount(String mode, int availableCount, Integer requestedCount) {
+        if (availableCount <= 0) return 0;
+        int desired = (requestedCount != null && requestedCount > 0)
+                ? Math.min(requestedCount, MAX_SESSION_SIZE)
+                : defaultCountForMode(mode);
+        return Math.min(desired, availableCount);
+    }
+
+    /**
+     * Select a balanced combination of Easy (~40%), Medium (~40%), and Hard (~20%) questions
+     * when multiple difficulty levels exist, with no duplicates and randomized order.
+     */
+    private List<QuizQuestion> selectStratifiedMixedQuestions(List<QuizQuestion> bankCandidates, int targetCount) {
+        if (targetCount <= 0 || bankCandidates.isEmpty()) return Collections.emptyList();
+
+        List<QuizQuestion> easyPool = new ArrayList<>();
+        List<QuizQuestion> medPool = new ArrayList<>();
+        List<QuizQuestion> hardPool = new ArrayList<>();
+
+        for (QuizQuestion q : bankCandidates) {
+            String nd = QuizQuestion.normalizeDifficulty(q.getDifficulty());
+            if ("Easy".equals(nd)) easyPool.add(q);
+            else if ("Hard".equals(nd)) hardPool.add(q);
+            else medPool.add(q);
+        }
+
+        Collections.shuffle(easyPool);
+        Collections.shuffle(medPool);
+        Collections.shuffle(hardPool);
+
+        int desiredEasy = Math.min(easyPool.size(), (int) Math.round(targetCount * 0.40));
+        int desiredHard = Math.min(hardPool.size(), Math.max(hardPool.isEmpty() ? 0 : 1, (int) Math.floor(targetCount * 0.20)));
+        if (targetCount < 3 && desiredEasy + desiredHard > targetCount) {
+            desiredHard = Math.max(0, targetCount - desiredEasy);
+        }
+        int desiredMed = Math.min(medPool.size(), Math.max(0, targetCount - desiredEasy - desiredHard));
+
+        // Guarantee at least 1 from each available difficulty when targetCount >= 3
+        if (targetCount >= 3) {
+            if (!easyPool.isEmpty() && desiredEasy == 0) desiredEasy = 1;
+            if (!medPool.isEmpty() && desiredMed == 0) desiredMed = 1;
+            if (!hardPool.isEmpty() && desiredHard == 0) desiredHard = 1;
+            while (desiredEasy + desiredMed + desiredHard > targetCount) {
+                if (desiredEasy >= desiredMed && desiredEasy > 1) desiredEasy--;
+                else if (desiredMed > 1) desiredMed--;
+                else if (desiredHard > 1) desiredHard--;
+                else break;
             }
         }
 
-        if (candidates.isEmpty()) {
-            candidates = quizRepository.getAllQuestions();
+        List<QuizQuestion> chosen = new ArrayList<>(targetCount);
+        Set<String> pickedIds = new HashSet<>();
+
+        addFromPool(chosen, pickedIds, easyPool, desiredEasy);
+        addFromPool(chosen, pickedIds, medPool, desiredMed);
+        addFromPool(chosen, pickedIds, hardPool, desiredHard);
+
+        // Fill any remaining deficit from unused questions balanced across pools
+        if (chosen.size() < targetCount) {
+            List<QuizQuestion> leftovers = new ArrayList<>();
+            for (QuizQuestion q : medPool) if (!pickedIds.contains(q.getId())) leftovers.add(q);
+            for (QuizQuestion q : easyPool) if (!pickedIds.contains(q.getId())) leftovers.add(q);
+            for (QuizQuestion q : hardPool) if (!pickedIds.contains(q.getId())) leftovers.add(q);
+            Collections.shuffle(leftovers);
+            addFromPool(chosen, pickedIds, leftovers, targetCount - chosen.size());
         }
 
-        List<QuizQuestion> shuffled = new ArrayList<>(candidates);
-        Collections.shuffle(shuffled);
+        Collections.shuffle(chosen);
+        return chosen;
+    }
 
-        int count = Math.min(10, shuffled.size());
-        List<Map<String, Object>> sessionQuestions = new ArrayList<>();
-        for (int i = 0; i < count; i++) {
-            sessionQuestions.add(shuffled.get(i).toMap(false)); // Do not include correct answer!
+    private void addFromPool(List<QuizQuestion> target, Set<String> pickedIds, List<QuizQuestion> source, int count) {
+        int added = 0;
+        for (QuizQuestion q : source) {
+            if (added >= count) break;
+            if (pickedIds.add(q.getId())) {
+                target.add(q);
+                added++;
+            }
         }
-        return sessionQuestions;
+    }
+
+    private List<QuizQuestion> resolveCandidateQuestions(String key) {
+        if ("core_cs".equalsIgnoreCase(key) || "aptitude".equalsIgnoreCase(key)) {
+            return quizRepository.getQuestionsByType(key);
+        }
+
+        // Legacy aptitude shortcut groups
+        if (LEGACY_APT_MAP.containsKey(key.toLowerCase())) {
+            List<String> aptTopics = LEGACY_APT_MAP.get(key.toLowerCase());
+            List<QuizQuestion> allApt = quizRepository.getQuestionsByType("aptitude");
+            List<QuizQuestion> matched = new ArrayList<>();
+            for (QuizQuestion q : allApt) {
+                if (aptTopics.stream().anyMatch(t -> t.equalsIgnoreCase(q.getTopicId()))) {
+                    matched.add(q);
+                }
+            }
+            return matched.isEmpty() ? allApt : matched;
+        }
+
+        // Check by exact subjectId (e.g., "dbms", "java", "web_tech")
+        List<QuizQuestion> bySubject = quizRepository.getQuestionsBySubject(key);
+        if (!bySubject.isEmpty()) {
+            return bySubject;
+        }
+
+        // Check by exact topicId (e.g., "dbms_norm", "java_coll", "Percentage")
+        List<QuizQuestion> byTopic = quizRepository.getQuestionsByTopic(key);
+        if (!byTopic.isEmpty()) {
+            return byTopic;
+        }
+
+        // Fallback cleanly to type
+        return quizRepository.getQuestionsByType(key.toLowerCase().startsWith("apt") ? "aptitude" : "core_cs");
+    }
+
+    public Map<String, Object> checkSingleAnswer(String questionId, int selectedIndex) {
+        Optional<QuizQuestion> opt = quizRepository.getQuestionById(questionId);
+        if (opt.isEmpty()) {
+            throw new IllegalArgumentException("Question not found: " + questionId);
+        }
+        QuizQuestion q = opt.get();
+        boolean isCorrect = (selectedIndex == q.getCorrectOptionIndex());
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("questionId", q.getId());
+        res.put("topicId", q.getTopicId());
+        res.put("subjectId", q.getSubjectId());
+        res.put("difficulty", q.getDifficulty());
+        res.put("questionType", q.getQuestionType());
+        res.put("userSelected", selectedIndex);
+        res.put("isCorrect", isCorrect);
+        res.put("correctOptionIndex", q.getCorrectOptionIndex());
+        res.put("explanation", q.getExplanation() != null ? q.getExplanation() : "");
+        return res;
+    }
+
+    public List<Map<String, Object>> getPracticeQuestions(String typeOrCategory, String topicId) {
+        List<QuizQuestion> all = quizRepository.getAllQuestions();
+        List<Map<String, Object>> result = new ArrayList<>();
+
+        for (QuizQuestion q : all) {
+            boolean matchesType = typeOrCategory == null || typeOrCategory.isBlank() ||
+                    "ALL".equalsIgnoreCase(typeOrCategory) ||
+                    typeOrCategory.equalsIgnoreCase(q.getSubjectOrType()) ||
+                    typeOrCategory.equalsIgnoreCase(q.getSubjectId());
+
+            boolean matchesTopic = topicId == null || topicId.isBlank() ||
+                    "ALL".equalsIgnoreCase(topicId) ||
+                    topicId.equalsIgnoreCase(q.getTopicId());
+
+            if (matchesType && matchesTopic) {
+                result.add(q.toMap(true));
+            }
+        }
+        return result;
     }
 
     public Map<String, Object> evaluateQuiz(String userId, String topicId, String topicName, String type, Map<String, Integer> userAnswers) {
+        return evaluateQuiz(userId, topicId, topicName, type, "ALL", userAnswers);
+    }
+
+    public Map<String, Object> evaluateQuiz(String userId, String topicId, String topicName, String type, String difficulty, Map<String, Integer> userAnswers) {
         int score = 0;
-        int total = userAnswers.size();
+        int total = userAnswers != null ? userAnswers.size() : 0;
         List<Map<String, Object>> breakdown = new ArrayList<>();
+        List<Map<String, Object>> incorrectReview = new ArrayList<>();
+        List<Map<String, Object>> detailRecords = new ArrayList<>();
+        Set<String> observedSubjects = new LinkedHashSet<>();
 
-        for (Map.Entry<String, Integer> entry : userAnswers.entrySet()) {
-            String qId = entry.getKey();
-            int selected = entry.getValue();
-            Optional<QuizQuestion> opt = quizRepository.getQuestionById(qId);
+        if (userAnswers != null) {
+            for (Map.Entry<String, Integer> entry : userAnswers.entrySet()) {
+                String qId = entry.getKey();
+                int selected = entry.getValue();
+                Optional<QuizQuestion> opt = quizRepository.getQuestionById(qId);
 
-            Map<String, Object> item = new HashMap<>();
-            item.put("questionId", qId);
-            item.put("userSelected", selected);
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("questionId", qId);
+                item.put("userSelected", selected);
 
-            if (opt.isPresent()) {
-                QuizQuestion q = opt.get();
-                boolean isCorrect = (selected == q.getCorrectOptionIndex());
-                if (isCorrect) score++;
+                if (opt.isPresent()) {
+                    QuizQuestion q = opt.get();
+                    boolean isCorrect = (selected == q.getCorrectOptionIndex());
+                    if (isCorrect) score++;
+                    if (q.getSubjectId() != null && !q.getSubjectId().isBlank()) {
+                        observedSubjects.add(q.getSubjectId());
+                    }
 
-                item.put("question", q.getQuestion());
-                item.put("options", q.getOptions());
-                item.put("correctOptionIndex", q.getCorrectOptionIndex());
-                item.put("isCorrect", isCorrect);
-                item.put("explanation", q.getExplanation());
-            } else {
-                item.put("isCorrect", false);
+                    item.put("topicId", q.getTopicId());
+                    item.put("subjectId", q.getSubjectId());
+                    item.put("difficulty", q.getDifficulty());
+                    item.put("questionType", q.getQuestionType());
+                    item.put("question", q.getQuestion());
+                    item.put("options", q.getOptions());
+                    item.put("correctOptionIndex", q.getCorrectOptionIndex());
+                    item.put("isCorrect", isCorrect);
+                    item.put("explanation", q.getExplanation());
+
+                    if (!isCorrect) {
+                        incorrectReview.add(item);
+                    }
+
+                    Map<String, Object> rec = new LinkedHashMap<>();
+                    rec.put("qid", q.getId());
+                    rec.put("tid", q.getTopicId());
+                    rec.put("sid", q.getSubjectId());
+                    rec.put("diff", q.getDifficulty());
+                    rec.put("ok", isCorrect ? 1 : 0);
+                    detailRecords.add(rec);
+                } else {
+                    item.put("isCorrect", false);
+                    incorrectReview.add(item);
+                }
+                breakdown.add(item);
             }
-            breakdown.add(item);
         }
+
+        int incorrectCount = Math.max(0, total - score);
+        String resolvedSubjectId = resolveSubjectId(topicId, type, observedSubjects);
+        String resolvedDifficulty = (difficulty != null && !difficulty.isBlank()) ? difficulty : "ALL";
+        String resolvedTopicName = resolveTopicName(topicId, topicName);
 
         int attemptNumber = quizRepository.getAttemptCountForTopic(userId, topicId) + 1;
         String attemptId = "att_" + UUID.randomUUID().toString().substring(0, 8);
-        QuizAttempt attempt = new QuizAttempt(attemptId, userId, topicId, topicName, type, score, total, attemptNumber);
+        String detailsJson = SimpleJson.stringify(detailRecords);
+
+        QuizAttempt attempt = new QuizAttempt(
+                attemptId,
+                userId,
+                topicId,
+                resolvedTopicName,
+                type,
+                resolvedSubjectId,
+                resolvedDifficulty,
+                score,
+                incorrectCount,
+                total,
+                attemptNumber,
+                detailsJson
+        );
         quizRepository.recordAttempt(attempt);
 
-        if (streakService != null) {
-            streakService.recordActivity(userId, null, "quiz", "Completed Quiz: " + topicName, score + "/" + total + " correct");
+        // Apply strict quiz-based topic completion rule (NEVER on quiz open; only on qualifying completed submission)
+        boolean topicCompleted = false;
+        String completedTopicId = null;
+        String completedTopicName = null;
+        int percentage = total > 0 ? (int) Math.round(((double) score / total) * 100) : 0;
+
+        if ("core_cs".equalsIgnoreCase(type)
+                && coreSubjectService != null
+                && progressRepository != null
+                && total >= MIN_QUESTIONS_FOR_AUTO_TOPIC_COMPLETION
+                && percentage >= PASS_THRESHOLD_PERCENT) {
+            CoreTopic topicObj = coreSubjectService.getTopicById(topicId);
+            if (topicObj != null) {
+                progressRepository.toggleCoreTopic(userId, topicObj.getId(), true);
+                topicCompleted = true;
+                completedTopicId = topicObj.getId();
+                completedTopicName = topicObj.getName();
+            }
         }
 
-        Map<String, Object> response = new HashMap<>();
+        if (streakService != null) {
+            streakService.recordActivity(userId, null, "quiz", "Completed Quiz: " + resolvedTopicName, score + "/" + total + " correct (" + percentage + "%)");
+        }
+
+        Map<String, Object> response = new LinkedHashMap<>();
         response.put("attemptId", attemptId);
+        response.put("topicId", topicId);
+        response.put("topicName", resolvedTopicName);
+        response.put("subjectId", resolvedSubjectId);
+        response.put("difficulty", resolvedDifficulty);
         response.put("score", score);
+        response.put("incorrectCount", incorrectCount);
         response.put("totalQuestions", total);
-        response.put("percentage", total > 0 ? Math.round(((double) score / total) * 100) : 0);
+        response.put("percentage", percentage);
         response.put("attemptNumber", attemptNumber);
+        response.put("topicCompleted", topicCompleted);
+        if (completedTopicId != null) {
+            response.put("completedTopicId", completedTopicId);
+            response.put("completedTopicName", completedTopicName);
+        }
         response.put("breakdown", breakdown);
+        response.put("incorrectReview", incorrectReview);
         return response;
+    }
+
+    private String resolveSubjectId(String topicId, String type, Set<String> observedSubjects) {
+        if ("aptitude".equalsIgnoreCase(type)) return "aptitude";
+        if (coreSubjectService != null && topicId != null) {
+            if (coreSubjectService.getSubjectById(topicId) != null) {
+                return coreSubjectService.getSubjectById(topicId).getId();
+            }
+            CoreTopic t = coreSubjectService.getTopicById(topicId);
+            if (t != null) {
+                return t.getSubjectId();
+            }
+        }
+        if (observedSubjects.size() == 1) {
+            return observedSubjects.iterator().next();
+        }
+        return topicId != null ? topicId : "core_cs";
+    }
+
+    private String resolveTopicName(String topicId, String suppliedName) {
+        if (suppliedName != null && !suppliedName.isBlank() && !suppliedName.equals(topicId)) {
+            return suppliedName;
+        }
+        if (coreSubjectService != null && topicId != null) {
+            CoreSubject sub = coreSubjectService.getSubjectById(topicId);
+            if (sub != null) return sub.getName();
+            CoreTopic t = coreSubjectService.getTopicById(topicId);
+            if (t != null) return t.getName();
+        }
+        if ("core_cs".equalsIgnoreCase(topicId)) return "Full Core CS Mock Assessment";
+        if ("aptitude".equalsIgnoreCase(topicId)) return "Full Quantitative Aptitude Assessment";
+        return suppliedName != null ? suppliedName : topicId;
     }
 
     public List<Map<String, Object>> getUserAttempts(String userId) {
@@ -277,5 +569,216 @@ public class QuizService {
             list.add(a.toMap());
         }
         return list;
+    }
+
+    public Map<String, Object> getUserQuizAnalytics(String userId) {
+        return computeQuizAnalytics(quizRepository.getAttemptsByUser(userId), coreSubjectService);
+    }
+
+    @SuppressWarnings("unchecked")
+    public static Map<String, Object> computeQuizAnalytics(List<QuizAttempt> attempts, CoreSubjectService coreSubjectService) {
+        int totalAttempts = attempts != null ? attempts.size() : 0;
+        int totalAttempted = 0;
+        int totalCorrect = 0;
+        int bestPercent = 0;
+        int latestPercent = 0;
+
+        int coreAttempts = 0, coreCorrect = 0, coreTotal = 0;
+        int aptAttempts = 0, aptCorrect = 0, aptTotal = 0;
+
+        // Per-difficulty accumulators
+        Map<String, int[]> diffAgg = new LinkedHashMap<>(); // [attempted, correct]
+        for (String d : List.of("Easy", "Medium", "Hard")) {
+            diffAgg.put(d, new int[]{0, 0});
+        }
+
+        // Per-subject & per-topic accumulators
+        Map<String, Agg> subAggMap = new LinkedHashMap<>();
+        Map<String, Agg> topicAggMap = new LinkedHashMap<>();
+
+        if (attempts != null && !attempts.isEmpty()) {
+            // Attempts come sorted DESC (index 0 = latest)
+            QuizAttempt latest = attempts.get(0);
+            latestPercent = latest.getTotalQuestions() > 0
+                    ? (int) Math.round(((double) latest.getScore() / latest.getTotalQuestions()) * 100)
+                    : 0;
+
+            for (QuizAttempt a : attempts) {
+                int qTotal = Math.max(0, a.getTotalQuestions());
+                int qScore = Math.max(0, a.getScore());
+                int pct = qTotal > 0 ? (int) Math.round(((double) qScore / qTotal) * 100) : 0;
+                if (pct > bestPercent) bestPercent = pct;
+
+                totalAttempted += qTotal;
+                totalCorrect += qScore;
+
+                if ("core_cs".equalsIgnoreCase(a.getType())) {
+                    coreAttempts++;
+                    coreCorrect += qScore;
+                    coreTotal += qTotal;
+                } else {
+                    aptAttempts++;
+                    aptCorrect += qScore;
+                    aptTotal += qTotal;
+                }
+
+                // Resolve subject ID
+                String sid = a.getSubjectId();
+                if ((sid == null || sid.isBlank()) && coreSubjectService != null && a.getTopicId() != null) {
+                    if (coreSubjectService.getSubjectById(a.getTopicId()) != null) {
+                        sid = coreSubjectService.getSubjectById(a.getTopicId()).getId();
+                    } else if (coreSubjectService.getTopicById(a.getTopicId()) != null) {
+                        sid = coreSubjectService.getTopicById(a.getTopicId()).getSubjectId();
+                    }
+                }
+                if (sid == null || sid.isBlank()) {
+                    sid = "aptitude".equalsIgnoreCase(a.getType()) ? "aptitude" : (a.getTopicId() != null ? a.getTopicId() : "core_cs");
+                }
+
+                final String finalSid = sid;
+                final String subName = resolveSubjectDisplayName(finalSid, a.getType(), coreSubjectService);
+                Agg sAgg = subAggMap.computeIfAbsent(finalSid, k -> new Agg(k, subName, a.getType()));
+                sAgg.record(qScore, qTotal, pct);
+
+                // Topic aggregation
+                String tid = a.getTopicId() != null ? a.getTopicId() : finalSid;
+                String tName = a.getTopicName() != null && !a.getTopicName().isBlank() ? a.getTopicName() : tid;
+                Agg tAgg = topicAggMap.computeIfAbsent(tid, k -> new Agg(k, tName, finalSid));
+                tAgg.record(qScore, qTotal, pct);
+
+                // Per-question difficulty & subject granular detail if stored
+                boolean parsedDetails = false;
+                if (a.getDetailsJson() != null && !a.getDetailsJson().isBlank()) {
+                    try {
+                        List<Object> parsed = SimpleJson.parseArray(a.getDetailsJson());
+                        for (Object o : parsed) {
+                            if (o instanceof Map) {
+                                Map<String, Object> m = (Map<String, Object>) o;
+                                String diff = QuizQuestion.normalizeDifficulty(String.valueOf(m.getOrDefault("diff", "Medium")));
+                                boolean ok = ((Number) m.getOrDefault("ok", 0)).intValue() == 1;
+                                int[] da = diffAgg.get(diff);
+                                if (da != null) {
+                                    da[0]++;
+                                    if (ok) da[1]++;
+                                }
+                                parsedDetails = true;
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+                if (!parsedDetails && qTotal > 0 && a.getDifficulty() != null && !"ALL".equalsIgnoreCase(a.getDifficulty())) {
+                    String diff = QuizQuestion.normalizeDifficulty(a.getDifficulty());
+                    int[] da = diffAgg.get(diff);
+                    if (da != null) {
+                        da[0] += qTotal;
+                        da[1] += qScore;
+                    }
+                }
+            }
+        }
+
+        int totalIncorrect = Math.max(0, totalAttempted - totalCorrect);
+        int overallAccuracy = totalAttempted > 0 ? (int) Math.round(((double) totalCorrect / totalAttempted) * 100) : 0;
+        int avgCorePercent = coreTotal > 0 ? (int) Math.round(((double) coreCorrect / coreTotal) * 100) : 0;
+        int avgAptPercent = aptTotal > 0 ? (int) Math.round(((double) aptCorrect / aptTotal) * 100) : 0;
+
+        List<Map<String, Object>> difficultyPerformance = new ArrayList<>();
+        for (Map.Entry<String, int[]> e : diffAgg.entrySet()) {
+            int att = e.getValue()[0];
+            int corr = e.getValue()[1];
+            Map<String, Object> dMap = new LinkedHashMap<>();
+            dMap.put("difficulty", e.getKey());
+            dMap.put("attempted", att);
+            dMap.put("correct", corr);
+            dMap.put("incorrect", Math.max(0, att - corr));
+            dMap.put("accuracy", att > 0 ? Math.round(((double) corr / att) * 100) : 0);
+            difficultyPerformance.add(dMap);
+        }
+
+        List<Map<String, Object>> subjectPerformance = new ArrayList<>();
+        for (Agg agg : subAggMap.values()) {
+            subjectPerformance.add(agg.toMap());
+        }
+
+        List<Map<String, Object>> topicPerformance = new ArrayList<>();
+        for (Agg agg : topicAggMap.values()) {
+            topicPerformance.add(agg.toMap());
+        }
+
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("totalAttempts", totalAttempts);
+        stats.put("totalQuestionsAttempted", totalAttempted);
+        stats.put("totalCorrect", totalCorrect);
+        stats.put("totalIncorrect", totalIncorrect);
+        stats.put("overallAccuracy", overallAccuracy);
+        stats.put("bestScorePercent", bestPercent);
+        stats.put("latestScorePercent", latestPercent);
+        stats.put("coreCsAttempts", coreAttempts);
+        stats.put("coreCsQuestionsAttempted", coreTotal);
+        stats.put("coreCsCorrect", coreCorrect);
+        stats.put("coreCsAverageScore", avgCorePercent);
+        stats.put("aptitudeAttempts", aptAttempts);
+        stats.put("aptitudeQuestionsAttempted", aptTotal);
+        stats.put("aptitudeCorrect", aptCorrect);
+        stats.put("aptitudeAverageScore", avgAptPercent);
+        stats.put("subjectPerformance", subjectPerformance);
+        stats.put("topicPerformance", topicPerformance);
+        stats.put("difficultyPerformance", difficultyPerformance);
+        return stats;
+    }
+
+    private static String resolveSubjectDisplayName(String sid, String type, CoreSubjectService coreSubjectService) {
+        if ("aptitude".equalsIgnoreCase(sid) || "aptitude".equalsIgnoreCase(type)) {
+            return "Aptitude & Reasoning";
+        }
+        if ("core_cs".equalsIgnoreCase(sid)) {
+            return "Full Core CS Mock";
+        }
+        if (coreSubjectService != null) {
+            CoreSubject sub = coreSubjectService.getSubjectById(sid);
+            if (sub != null) return sub.getName();
+        }
+        return sid;
+    }
+
+    private static class Agg {
+        final String id;
+        final String name;
+        final String category;
+        int attempts = 0;
+        int attempted = 0;
+        int correct = 0;
+        int bestPercent = 0;
+        int latestPercent = -1;
+
+        Agg(String id, String name, String category) {
+            this.id = id;
+            this.name = name;
+            this.category = category;
+        }
+
+        void record(int score, int total, int pct) {
+            attempts++;
+            attempted += total;
+            correct += score;
+            if (pct > bestPercent) bestPercent = pct;
+            if (latestPercent < 0) latestPercent = pct; // First seen is newest because attempts sorted DESC
+        }
+
+        Map<String, Object> toMap() {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("id", id);
+            m.put("name", name);
+            m.put("category", category);
+            m.put("attempts", attempts);
+            m.put("questionsAttempted", attempted);
+            m.put("correct", correct);
+            m.put("incorrect", Math.max(0, attempted - correct));
+            m.put("bestPercent", bestPercent);
+            m.put("latestPercent", Math.max(0, latestPercent));
+            m.put("averagePercent", attempted > 0 ? Math.round(((double) correct / attempted) * 100) : 0);
+            return m;
+        }
     }
 }
