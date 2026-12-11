@@ -82,7 +82,8 @@ public class DatabaseConnection {
     }
 
     public static Connection getConnection() throws SQLException {
-        String url = "jdbc:mysql://" + host + ":" + port + "/" + dbName
+       String url = "jdbc:mysql://" + host + ":" + port + "/" + dbName
+        + "?sslMode=VERIFY_IDENTITY&serverTimezone=UTC&characterEncoding=UTF-8";
                "?sslMode=VERIFY_IDENTITY&serverTimezone=UTC&characterEncoding=UTF-8";
         return DriverManager.getConnection(url, user, password);
     }
