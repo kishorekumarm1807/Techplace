@@ -81,12 +81,11 @@ public class DatabaseConnection {
         return def;
     }
 
-    public static Connection getConnection() throws SQLException {
-       String url = "jdbc:mysql://" + host + ":" + port + "/" + dbName
-        + "?sslMode=VERIFY_IDENTITY&serverTimezone=UTC&characterEncoding=UTF-8";
-               "?sslMode=VERIFY_IDENTITY&serverTimezone=UTC&characterEncoding=UTF-8";
-        return DriverManager.getConnection(url, user, password);
-    }
+   public static Connection getConnection() throws SQLException {
+    String url = "jdbc:mysql://" + host + ":" + port + "/" + dbName
+            + "?sslMode=VERIFY_IDENTITY&serverTimezone=UTC&characterEncoding=UTF-8";
+    return DriverManager.getConnection(url, user, password);
+}
 
     public static synchronized void initializeDatabase() {
         if (initialized) return;
