@@ -1,3 +1,4 @@
+
 FROM eclipse-temurin:17-jdk
 
 WORKDIR /app
@@ -9,7 +10,7 @@ COPY backend/schema.sql ./backend/schema.sql
 
 WORKDIR /app/backend
 
-RUN mkdir -p bin && javac -cp "lib/*" -d bin src/util/*.java src/model/*.java src/repository/*.java src/service/*.java src/controller/*.java src/Main.java
+RUN mkdir -p bin && javac -cp "lib/*" -d bin $(find src -name "*.java")
 
 EXPOSE 8080
 
