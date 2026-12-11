@@ -1,4 +1,4 @@
-const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8080/api';
+const API_BASE = import.meta.env.VITE_API_BASE || 'https://techplace-production.up.railway.app/api';
 
 function getHeaders() {
   const token = localStorage.getItem('techplace_token');
