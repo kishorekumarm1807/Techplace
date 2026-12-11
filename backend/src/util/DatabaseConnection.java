@@ -83,7 +83,7 @@ public class DatabaseConnection {
 
     public static Connection getConnection() throws SQLException {
         String url = "jdbc:mysql://" + host + ":" + port + "/" + dbName
-                + "?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&characterEncoding=UTF-8";
+               "?sslMode=VERIFY_IDENTITY&serverTimezone=UTC&characterEncoding=UTF-8";
         return DriverManager.getConnection(url, user, password);
     }
 
@@ -91,7 +91,7 @@ public class DatabaseConnection {
         if (initialized) return;
         try {
             // First connect without database to ensure database exists
-            String serverUrl = "jdbc:mysql://" + host + ":" + port + "/?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC";
+            String serverUrl = "jdbc:mysql://" + host + ":" + port + "/?sslMode=VERIFY_IDENTITY&serverTimezone=UTC";
             try (Connection conn = DriverManager.getConnection(serverUrl, user, password);
                  Statement stmt = conn.createStatement()) {
                 stmt.executeUpdate("CREATE DATABASE IF NOT EXISTS " + dbName + " CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
